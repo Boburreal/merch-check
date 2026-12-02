@@ -1,4 +1,6 @@
-"""Monthly ТП file in Bobur's "Факт визит и мерч" format (values only, no formulas - Protected View safe).
+"""Monthly ТП file in Bobur's "Факт визит и мерч" format. Values everywhere except «Ежемесячный» (Bobur 02.12):
+its numbers are formulas over Ежедневный / Визитлар тўлиқ, with cached values written by fill_cache() so that
+Protected View (no recalculation) still shows the numbers.
 Sheets: Ежедневный (day blocks + ИТОГО), Ежемесячный (per ТП + per region), Визитлар тўлиқ (every visit),
 Аптека муаммолари (pharmacy-level issues), Локация ўзгаришлари, Изоҳ (rules)."""
 import numpy as np
@@ -10,6 +12,8 @@ from openpyxl.utils import get_column_letter
 import roster as R
 from analysis import FLAGS
 
+VIS = 'Визитлар тўлиқ'   # renamed to «Визиты (полностью)» by ru.translate_workbook (formulas follow)
+CACHE = {}               # path -> {cell: value} of the Ежемесячный formulas, see fill_cache()
 AI_START = pd.Timestamp('2026-10-25')   # first day whose visits were checked by AI
 MON = {1: 'Январь', 2: 'Февраль', 3: 'Март', 4: 'Апрель', 5: 'Май', 6: 'Июнь', 7: 'Июль', 8: 'Август',
        9: 'Сентябрь', 10: 'Октябрь', 11: 'Ноябрь', 12: 'Декабрь'}
@@ -123,6 +127,8 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     ws.freeze_panes = 'A2'
 
     # ---------- Ежемесячный ----------
+    # Bobur 02.12: итог варақдаги рақамлар — формулалар (Ежедневный ва Визитлар тўлиқ варақларига боғланган).
+    # Кэш қийматлари fill_cache() да ёзилади, Protected View да ҳам рақамлар кўринади.
     ws = wb.create_sheet('Ежемесячный')
     cols = ['Месяц', '№', 'Менеджер', 'Должность', 'Регион', 'Кол-во дней', 'План', 'Визит факт', '%Выполнения',
             'Витрина Мерч', '% Витрина Мерч', 'Касса Мерч', '% Касса Мерч', 'Шубҳали визит', 'Изоҳ']
@@ -132,48 +138,71 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     sus = tpx.groupby('ТП')['Шубҳали'].sum()
     flagcnt = {k: tpx.groupby('ТП')['f_' + k].sum() for k in SHORT if 'f_' + k in tpx}
     per = per.sort_values(['Регион', 'ТП'])
+    cache = {}
+    D, V = "Ежедневный!", f"'{VIS}'!"
+    sumd = lambda col, r: f"SUMIFS({D}${col}:${col},{D}$C:$C,$C{r})"
+    pctf = lambda a, r: f"=IF($G{r}=0,0,{a}{r}/$G{r})"
+    n_last = len(per) + 1
     for n, x in enumerate(per.itertuples(index=False), 1):
+        r = n + 1
         note = "; ".join(f"{int(flagcnt[k].get(x.ТП, 0))} та {v}" for k, v in SHORT.items()
                          if k in flagcnt and flagcnt[k].get(x.ТП, 0))
         if tpx.loc[tpx['ТП'] == x.ТП, 'Янги'].any():
             note = "ЯНГИ ТП; " + note
-        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион, x.d, x.План, x.Факт, _pct(x.Факт, x.План),
-                x.Витрина, _pct(x.Витрина, x.План), x.Касса, _pct(x.Касса, x.План), int(sus.get(x.ТП, 0)), note]
+        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион,
+                f"=COUNTIFS({D}$C:$C,$C{r})", '=' + sumd('G', r), '=' + sumd('H', r), pctf('H', r),
+                '=' + sumd('J', r), pctf('J', r), '=' + sumd('L', r), pctf('L', r),
+                f'=COUNTIFS({V}$D:$D,$C{r},{V}$N:$N,"Да")', note]
+        exp = [x.d, x.План, x.Факт, _pct(x.Факт, x.План), x.Витрина, _pct(x.Витрина, x.План),
+               x.Касса, _pct(x.Касса, x.План), int(sus.get(x.ТП, 0))]
         for j, v in enumerate(vals, 1):
-            c = ws.cell(n + 1, j, v); c.border = BOX
+            c = ws.cell(r, j, v); c.border = BOX
             if j in (9, 11, 13): c.number_format = '0%'
+        cache.update({f"{get_column_letter(j)}{r}": e for j, e in zip(range(6, 15), exp)})
         if x.Факт and sus.get(x.ТП, 0) / x.Факт >= 0.3:
-            ws.cell(n + 1, 14).fill = RED
+            ws.cell(r, 14).fill = RED
     rr = len(per) + 2
     s = per[['d', 'План', 'Факт', 'Витрина', 'Касса']].sum()
-    vals = ['ИТОГО', None, None, None, None, s.d, s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План),
-            s.Касса, _pct(s.Касса, s.План), int(sus.sum()), None]
+    sm = lambda col: f"=SUM({col}2:{col}{n_last})"
+    vals = ['ИТОГО', None, None, None, None, sm('F'), sm('G'), sm('H'), pctf('H', rr), sm('J'), pctf('J', rr),
+            sm('L'), pctf('L', rr), sm('N'), None]
+    exp = [s.d, s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План),
+           s.Касса, _pct(s.Касса, s.План), int(sus.sum())]
     for j, v in enumerate(vals, 1):
         c = ws.cell(rr, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
         if j in (9, 11, 13): c.number_format = '0%'
-    # region table on the right
+    cache.update({f"{get_column_letter(j)}{rr}": e for j, e in zip(range(6, 15), exp)})
+    # region table on the right (Q..X): SUMIFS over the per-ТП table on the left
     c0 = 17
     for j, h in enumerate(['Регион', 'План', 'Факт визит', '% визит', 'Витрина Мерч', '%', 'Касса Мерч', '%'], c0):
         x = ws.cell(1, j, h); x.font = HF; x.fill = HDR; x.border = BOX; x.alignment = Alignment(wrap_text=True, horizontal='center')
     reg = per.groupby('Регион')[['План', 'Факт', 'Витрина', 'Касса']].sum().reset_index()
+    rsum = lambda col, i: f"=SUMIFS(${col}$2:${col}${n_last},$E$2:$E${n_last},$Q{i})"
+    rpct = lambda a, i: f"=IF($R{i}=0,0,{a}{i}/$R{i})"
     for i, x in enumerate(reg.itertuples(index=False), 2):
-        for j, v in enumerate([x.Регион, x.План, x.Факт, _pct(x.Факт, x.План), x.Витрина, _pct(x.Витрина, x.План),
-                               x.Касса, _pct(x.Касса, x.План)], c0):
+        vals = [x.Регион, rsum('G', i), rsum('H', i), rpct('S', i), rsum('J', i), rpct('U', i), rsum('L', i), rpct('W', i)]
+        exp = [x.План, x.Факт, _pct(x.Факт, x.План), x.Витрина, _pct(x.Витрина, x.План), x.Касса, _pct(x.Касса, x.План)]
+        for j, v in enumerate(vals, c0):
             c = ws.cell(i, j, v); c.border = BOX
             if j in (c0 + 3, c0 + 5, c0 + 7): c.number_format = '0%'
+        cache.update({f"{get_column_letter(j)}{i}": e for j, e in zip(range(c0 + 1, c0 + 8), exp)})
     i = len(reg) + 2; s = reg[['План', 'Факт', 'Витрина', 'Касса']].sum()
-    for j, v in enumerate(['Итого', s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План), s.Касса,
-                           _pct(s.Касса, s.План)], c0):
+    rs = lambda col: f"=SUM({col}2:{col}{i - 1})"
+    vals = ['Итого', rs('R'), rs('S'), rpct('S', i), rs('U'), rpct('U', i), rs('W'), rpct('W', i)]
+    exp = [s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План), s.Касса, _pct(s.Касса, s.План)]
+    for j, v in enumerate(vals, c0):
         c = ws.cell(i, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
         if j in (c0 + 3, c0 + 5, c0 + 7): c.number_format = '0%'
+    cache.update({f"{get_column_letter(j)}{i}": e for j, e in zip(range(c0 + 1, c0 + 8), exp)})
+    CACHE[path] = cache
     for j, w in enumerate([10, 5, 34, 10, 18, 9, 9, 9, 10, 10, 10, 10, 10, 10, 60, 2, 18, 9, 9, 9, 10, 9, 10, 9], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
     ws.freeze_panes = 'A2'
 
     # ---------- Визитлар тўлиқ ----------
-    ws = wb.create_sheet('Визитлар тўлиқ')
+    ws = wb.create_sheet(VIS)
     cols = ['ID', 'Дата', 'Ёпилган вақт', 'ТП', 'Иш ҳудуди', 'Аптека', 'Мерч хулоса', 'Витрина', 'Касса',
-            'ИИ изоҳи (ҳар бир фото)', 'Шубҳа / изоҳ', 'Фото 1', 'Фото 2']
+            'ИИ изоҳи (ҳар бир фото)', 'Шубҳа / изоҳ', 'Фото 1', 'Фото 2', 'Шубҳалими']
     _hdr(ws, 1, cols)
     mc = merch.set_index('id')['comment'] if len(merch) and 'comment' in merch else pd.Series(dtype=str)
     v = tpx.sort_values(['day', 'ТП', 'dt'])
@@ -190,7 +219,7 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
         vals = [x['id'], x['Дата'], x['Время завершения визита'], x['ТП'], x['Иш ҳудуди'], x['Контр-агент/Врач'], mtxt,
                 ('Да' if x['v'] else 'Нет') if cat else '', ('Да' if x['k'] else 'Нет') if cat else '',
                 mc.get(x['id'], ''), x['Изоҳ'],
-                x['Фото 1'], x['Фото 2']]
+                x['Фото 1'], x['Фото 2'], 'Да' if pd.notna(x['Шубҳали']) and bool(x['Шубҳали']) else 'Нет']
         for j, val in enumerate(vals, 1):
             c = ws.cell(i, j, val)
             if j in (12, 13) and isinstance(val, str) and val.startswith('http'):
@@ -201,7 +230,7 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
             ws.cell(i, 7).fill = PatternFill('solid', fgColor='C6EFCE')
         elif cat in ('none', 'suspicious'):
             ws.cell(i, 7).fill = RED if cat == 'none' else YEL
-    for j, w in enumerate([9, 11, 16, 32, 16, 40, 18, 8, 8, 70, 80, 8, 8], 1):
+    for j, w in enumerate([9, 11, 16, 32, 16, 40, 18, 8, 8, 70, 80, 8, 8, 11], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
     ws.freeze_panes = 'A2'; ws.auto_filter.ref = ws.dimensions
 
@@ -230,3 +259,37 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     wb.active = 1
     wb.save(path)
     return days, tpx
+
+
+def fill_cache(path, sheet='Ежемесячный'):
+    """Write the computed numbers as cached values of the «Ежемесячный» formulas.
+    openpyxl saves formulas with an empty <v/>, so Excel's Protected View (which does not recalculate) would show
+    blanks; with the cache it shows the same numbers, and Excel still recalculates on edit (fullCalcOnLoad=1).
+    Call after the last openpyxl save (ru.translate_workbook re-saves the file and drops the cache)."""
+    import re, zipfile, shutil, os
+    cache = CACHE.pop(path, None)
+    if not cache:
+        return
+    with zipfile.ZipFile(path) as z:
+        items = [(i, z.read(i.filename)) for i in z.infolist()]
+    files = {i.filename: d for i, d in items}
+    wbx = files['xl/workbook.xml'].decode('utf-8')
+    rid = re.search(r'<sheet [^>]*name="%s"[^>]*r:id="([^"]+)"' % re.escape(sheet), wbx).group(1)
+    rels = files['xl/_rels/workbook.xml.rels'].decode('utf-8')
+    target = re.search(r'<Relationship [^>]*Id="%s"[^>]*/>' % rid, rels).group(0)
+    target = re.search(r'Target="([^"]+)"', target).group(1).lstrip('/')
+    target = target if target.startswith('xl/') else 'xl/' + target
+    xml = files[target].decode('utf-8')
+
+    def put(m):
+        v = cache.get(m.group(2))
+        if v is None:
+            return m.group(0)
+        v = float(v)
+        return f'{m.group(1)}<v>{int(v) if v.is_integer() else repr(v)}</v>'
+    xml = re.sub(r'(<c r="([A-Z]+\d+)"[^>]*><f>[^<]*</f>)<v\s*/?>(?:</v>)?', put, xml)
+    tmp = path + '.tmp'
+    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
+        for i, d in items:
+            z.writestr(i, xml.encode('utf-8') if i.filename == target else d)
+    shutil.move(tmp, path)
