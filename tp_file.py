@@ -1,6 +1,9 @@
-"""Monthly ТП file in Bobur's "Факт визит и мерч" format (values only, no formulas - Protected View safe).
+"""Monthly ТП file in Bobur's "Факт визит и мерч" format.
 Sheets: Ежедневный (day blocks + ИТОГО), Ежемесячный (per ТП + per region), Визитлар тўлиқ (every visit),
-Аптека муаммолари (pharmacy-level issues), Локация ўзгаришлари, Изоҳ (rules)."""
+Аптека муаммолари (pharmacy-level issues), Локация ўзгаришлари, Изоҳ (rules).
+% ва ИТОГО/Итого ячейкалари (Ежедневный, Ежемесячный) ҳақиқий Excel формулалари (24.11.2026 дан; аввал
+фақат қиймат ёзиларди) - бошқа ячейка (Факт, Витрина ва ҳ.к.) қўлда ўзгартирилса, формулалар автоматик
+қайта ҳисобланади. LibreOffice орқали save қилинганда қийматлари кешланади, лекин формулалар сақланиб қолади."""
 import numpy as np
 import pandas as pd
 from openpyxl import Workbook
@@ -90,34 +93,45 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     cols = ['Дата', '№', 'Менеджер', 'Должность', 'Регион', 'Кол-во дней', 'План Sales', 'Визит факт', '%Выполнения',
             'Витрина Мерч', '%Выполнения', 'Касса Мерч', '%Выполнения', 'Комментария']
     _hdr(ws, 1, cols)
-    r = 2; totals = []
+    def _pctf(row):
+        """I/K/M ustunlariga =IFERROR(.../G,0) formulasini yozadi (shu qatordagi H,J,L ga nisbatan)."""
+        for col, num in ((9, 'H'), (11, 'J'), (13, 'L')):
+            cc = ws.cell(row, col, f'=IFERROR({num}{row}/G{row},0)')
+            cc.number_format = '0%'
+
+    r = 2; day_total_rows = []
     for day, g in days.groupby('day', sort=True):
         g = g.sort_values('ТП', key=lambda s: s.str.lower())
+        start = r
         for n, x in enumerate(g.itertuples(index=False), 1):
-            vals = [day.strftime('%d.%m'), n, x.ТП, 'ТП', x.Регион, 1, x.План, x.Факт, _pct(x.Факт, x.План),
-                    x.Витрина, _pct(x.Витрина, x.План), x.Касса, _pct(x.Касса, x.План),
+            vals = [day.strftime('%d.%m'), n, x.ТП, 'ТП', x.Регион, 1, x.План, x.Факт, None,
+                    x.Витрина, None, x.Касса, None,
                     (x.Комментария + ("; мерч қўлда киритилган" if x.src == 'қўлда' else '')).strip('; ')]
             for j, v in enumerate(vals, 1):
                 c = ws.cell(r, j, v); c.border = BOX
-                if j in (9, 11, 13): c.number_format = '0%'
+            _pctf(r)
             if x.Комментария:
                 ws.cell(r, 14).fill = YEL
             r += 1
-        s = g[['План', 'Факт', 'Витрина', 'Касса']].sum()
-        vals = [day.strftime('%d.%m'), None, 'ИТОГО', None, None, len(g), s.План, s.Факт, _pct(s.Факт, s.План),
-                s.Витрина, _pct(s.Витрина, s.План), s.Касса, _pct(s.Касса, s.План), None]
+        end = r - 1; trow = r
+        vals = [day.strftime('%d.%m'), None, 'ИТОГО', None, None, f'=COUNTA(C{start}:C{end})',
+                f'=SUM(G{start}:G{end})', f'=SUM(H{start}:H{end})', None,
+                f'=SUM(J{start}:J{end})', None, f'=SUM(L{start}:L{end})', None, None]
+        for j, v in enumerate(vals, 1):
+            c = ws.cell(trow, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
+        _pctf(trow)
+        day_total_rows.append(trow); r += 1
+    def _sumref(col):
+        return '=SUM(' + ','.join(f'{col}{x}' for x in day_total_rows) + ')'
+
+    if day_total_rows:
+        r += 1
+        d1 = days.day.max()
+        vals = [period_label or f"01-{d1:%d.%m.%Y}", None, 'ИТОГО', None, None, _sumref('F'),
+                _sumref('G'), _sumref('H'), None, _sumref('J'), None, _sumref('L'), None, None]
         for j, v in enumerate(vals, 1):
             c = ws.cell(r, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
-            if j in (9, 11, 13): c.number_format = '0%'
-        totals.append(s); r += 1
-    if len(days):
-        s = days[['План', 'Факт', 'Витрина', 'Касса']].sum(); r += 1
-        d0, d1 = days.day.min(), days.day.max()
-        vals = [period_label or f"01-{d1:%d.%m.%Y}", None, 'ИТОГО', None, None, len(days), s.План, s.Факт, _pct(s.Факт, s.План),
-                s.Витрина, _pct(s.Витрина, s.План), s.Касса, _pct(s.Касса, s.План), None]
-        for j, v in enumerate(vals, 1):
-            c = ws.cell(r, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
-            if j in (9, 11, 13): c.number_format = '0%'
+        _pctf(r)
     for j, w in enumerate([8, 5, 34, 10, 18, 9, 9, 9, 10, 10, 10, 10, 10, 70], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
     ws.freeze_panes = 'A2'
@@ -132,40 +146,52 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     sus = tpx.groupby('ТП')['Шубҳали'].sum()
     flagcnt = {k: tpx.groupby('ТП')['f_' + k].sum() for k in SHORT if 'f_' + k in tpx}
     per = per.sort_values(['Регион', 'ТП'])
+    def _pctf2(row):
+        for col, num in ((9, 'H'), (11, 'J'), (13, 'L')):
+            cc = ws.cell(row, col, f'=IFERROR({num}{row}/G{row},0)')
+            cc.number_format = '0%'
+
     for n, x in enumerate(per.itertuples(index=False), 1):
+        row = n + 1
         note = "; ".join(f"{int(flagcnt[k].get(x.ТП, 0))} та {v}" for k, v in SHORT.items()
                          if k in flagcnt and flagcnt[k].get(x.ТП, 0))
         if tpx.loc[tpx['ТП'] == x.ТП, 'Янги'].any():
             note = "ЯНГИ ТП; " + note
-        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион, x.d, x.План, x.Факт, _pct(x.Факт, x.План),
-                x.Витрина, _pct(x.Витрина, x.План), x.Касса, _pct(x.Касса, x.План), int(sus.get(x.ТП, 0)), note]
+        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион, x.d, x.План, x.Факт, None,
+                x.Витрина, None, x.Касса, None, int(sus.get(x.ТП, 0)), note]
         for j, v in enumerate(vals, 1):
-            c = ws.cell(n + 1, j, v); c.border = BOX
-            if j in (9, 11, 13): c.number_format = '0%'
+            c = ws.cell(row, j, v); c.border = BOX
+        _pctf2(row)
         if x.Факт and sus.get(x.ТП, 0) / x.Факт >= 0.3:
-            ws.cell(n + 1, 14).fill = RED
+            ws.cell(row, 14).fill = RED
     rr = len(per) + 2
-    s = per[['d', 'План', 'Факт', 'Витрина', 'Касса']].sum()
-    vals = ['ИТОГО', None, None, None, None, s.d, s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План),
-            s.Касса, _pct(s.Касса, s.План), int(sus.sum()), None]
+    vals = ['ИТОГО', None, None, None, None, f'=SUM(F2:F{rr - 1})', f'=SUM(G2:G{rr - 1})', f'=SUM(H2:H{rr - 1})', None,
+            f'=SUM(J2:J{rr - 1})', None, f'=SUM(L2:L{rr - 1})', None, f'=SUM(N2:N{rr - 1})', None]
     for j, v in enumerate(vals, 1):
         c = ws.cell(rr, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
-        if j in (9, 11, 13): c.number_format = '0%'
+    _pctf2(rr)
     # region table on the right
     c0 = 17
     for j, h in enumerate(['Регион', 'План', 'Факт визит', '% визит', 'Витрина Мерч', '%', 'Касса Мерч', '%'], c0):
         x = ws.cell(1, j, h); x.font = HF; x.fill = HDR; x.border = BOX; x.alignment = Alignment(wrap_text=True, horizontal='center')
+    Q, R_, S, T, U, V, W = (get_column_letter(c0 + k) for k in range(7))  # Регион,План,Факт,%,Витрина,%,Касса (X — %Касса)
+    X = get_column_letter(c0 + 7)
     reg = per.groupby('Регион')[['План', 'Факт', 'Витрина', 'Касса']].sum().reset_index()
     for i, x in enumerate(reg.itertuples(index=False), 2):
-        for j, v in enumerate([x.Регион, x.План, x.Факт, _pct(x.Факт, x.План), x.Витрина, _pct(x.Витрина, x.План),
-                               x.Касса, _pct(x.Касса, x.План)], c0):
+        vals = [x.Регион, x.План, x.Факт, None, x.Витрина, None, x.Касса, None]
+        for j, v in enumerate(vals, c0):
             c = ws.cell(i, j, v); c.border = BOX
-            if j in (c0 + 3, c0 + 5, c0 + 7): c.number_format = '0%'
-    i = len(reg) + 2; s = reg[['План', 'Факт', 'Витрина', 'Касса']].sum()
-    for j, v in enumerate(['Итого', s.План, s.Факт, _pct(s.Факт, s.План), s.Витрина, _pct(s.Витрина, s.План), s.Касса,
-                           _pct(s.Касса, s.План)], c0):
+        ws.cell(i, c0 + 3, f'=IFERROR({S}{i}/{R_}{i},0)').number_format = '0%'
+        ws.cell(i, c0 + 5, f'=IFERROR({U}{i}/{R_}{i},0)').number_format = '0%'
+        ws.cell(i, c0 + 7, f'=IFERROR({W}{i}/{R_}{i},0)').number_format = '0%'
+    i = len(reg) + 2
+    vals = ['Итого', f'=SUM({R_}2:{R_}{i - 1})', f'=SUM({S}2:{S}{i - 1})', None,
+            f'=SUM({U}2:{U}{i - 1})', None, f'=SUM({W}2:{W}{i - 1})', None]
+    for j, v in enumerate(vals, c0):
         c = ws.cell(i, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
-        if j in (c0 + 3, c0 + 5, c0 + 7): c.number_format = '0%'
+    ws.cell(i, c0 + 3, f'=IFERROR({S}{i}/{R_}{i},0)').number_format = '0%'
+    ws.cell(i, c0 + 5, f'=IFERROR({U}{i}/{R_}{i},0)').number_format = '0%'
+    ws.cell(i, c0 + 7, f'=IFERROR({W}{i}/{R_}{i},0)').number_format = '0%'
     for j, w in enumerate([10, 5, 34, 10, 18, 9, 9, 9, 10, 10, 10, 10, 10, 10, 60, 2, 18, 9, 9, 9, 10, 9, 10, 9], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
     ws.freeze_panes = 'A2'
