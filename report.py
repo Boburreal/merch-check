@@ -271,22 +271,33 @@ files = []
 if MODE in ("daily", "update"):
     mname = f"{MON[d2.month]} {d2.year}"
     p1 = f"/tmp/Факт визит и мерч {MON[d2.month]} (01-{d2:%d.%m.%Y}).xlsx"
-    days, tpx = tp_file.build(p1, f"Факт визит ва мерч — {mname} (01–{d2:%d.%m.%Y})", tp, merch, seed, tp_people, loc_changes)
     p2 = f"/tmp/МП визит 01-{d2:%d.%m.%y}.xlsx"
     mp_file.build(p2, f"МП визит — {mname} (01–{d2:%d.%m.%Y})", mp, mp_people)
-    files = [(p1, "ТП: " + title), (p2, "МП: " + title)]
-    dd = days[days.day.dt.date == d2]
-    td = tpx[tpx.day.dt.date == d2]
+    if len(tp):
+        days, tpx = tp_file.build(p1, f"Факт визит ва мерч — {mname} (01–{d2:%d.%m.%Y})", tp, merch, seed, tp_people, loc_changes)
+        files = [(p1, "ТП: " + title), (p2, "МП: " + title)]
+        dd = days[days.day.dt.date == d2]
+        td = tpx[tpx.day.dt.date == d2]
+    else:                           # no ТП visits in the month yet (e.g. 1st days of month) - still send МП
+        print("::warning::ТП визитлари 0 та - ТП файли тузилмади, фақат МП юборилади")
+        files = [(p2, "МП: " + title)]
+        td = tp.assign(cat=None).iloc[0:0]
+        dd = pd.DataFrame({'ТП': [], 'План': [], 'Факт': [], 'Витрина': [], 'Касса': []})
     md = mp[mp.day.dt.date == d2]
     chk = td['cat'].isin(['merch', 'none', 'suspicious']).sum()
-    msg = [f"📊 <b>{title}</b>", "",
+    msg = [f"📊 <b>{title}</b>", ""]
+    if not len(tp):
+        msg += ["<b>ТП</b>: Sales'да шу ойда ҳали ТП визитлари йўқ (0 та) — ТП файли тузилмади.", ""]
+    else:
+        msg += [
            f"<b>ТП</b>: {dd['ТП'].nunique()} киши ишлади. План {int(dd['План'].sum())} → факт {int(dd['Факт'].sum())} ({pct(dd['Факт'].sum(), dd['План'].sum())})",
            f"🛒 Витрина {int(dd['Витрина'].sum())} ({pct(dd['Витрина'].sum(), dd['План'].sum())}), Касса {int(dd['Касса'].sum())} ({pct(dd['Касса'].sum(), dd['План'].sum())})"
            + (f" — {len(td) - chk} та визит ҳали текширилмади" if chk < len(td) else ""),
-           f"⚠️ Шубҳали визит: {int(td['Шубҳали'].sum())} ({pct(td['Шубҳали'].sum(), len(td))})", "",
+           f"⚠️ Шубҳали визит: {int(td['Шубҳали'].sum())} ({pct(td['Шубҳали'].sum(), len(td))})", ""]
+    msg += [
            f"<b>МП</b>: {md['МП'].nunique()} киши, {len(md)} визит (аптека {int(md['Тип визита'].str.contains('аптек', case=False).sum())}, "
            f"доктор {int(md['Тип визита'].str.contains('врач', case=False).sum())}), шубҳали {int(md['Шубҳали'].sum())}"]
-    new_tp = sorted(td.loc[td['Янги'], 'ТП'].unique()); new_mp = sorted(md.loc[md['Янги'], 'МП'].unique())
+    new_tp = sorted(td.loc[td['Янги'].astype(bool), 'ТП'].unique()) if len(td) and 'Янги' in td else []; new_mp = sorted(md.loc[md['Янги'], 'МП'].unique())
     if new_tp or new_mp:
         msg += ["", "🆕 Янги ходим: " + ", ".join(new_tp + new_mp)]
     lc = loc_changes[pd.to_datetime(loc_changes['Аниқланди'], format='%d.%m.%Y %H:%M', errors='coerce').dt.date == d2] if len(loc_changes) else loc_changes
