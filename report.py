@@ -355,7 +355,7 @@ if os.environ.get('ONLY_MP'):
     files = files[1:]
 for p, cap in files:
     translate_workbook(p)          # files are delivered in Russian
-    tp_file.fill_cache(p)          # «Ежемесячный» formulas: cached numbers for Protected View
+    tp_file.fill_cache(p)          # Ежедневный / Ежемесячный formulas: cached numbers for Protected View
     send_file(p, cap)
 if AUTO:
     _sent = store.load('sent')
