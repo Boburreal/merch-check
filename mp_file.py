@@ -1,5 +1,5 @@
 """Monthly МП file in Bobur's "МП визит 01-DD.MM" format: К доктору, К контрагенту, Итог (+ Ежедневный, Визитлар тўлиқ,
-Аптека муаммолари, Изоҳ). No plan for МП yet - facts only. Values only (no formulas)."""
+Аптека муаммолари, Изоҳ). No plan for МП yet - facts only. ИТОГО/Итог қаторлари =SUM(...) формуласи (24.11.2026 дан)."""
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -64,7 +64,9 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
         for i, n in enumerate(names, 3):
             for j, v in enumerate([n, reg_of.get(n, '—'), int(fact.get(n, 0))], c0):
                 ws.cell(i, j, v).border = BOX
-        ws.cell(len(names) + 3, c0 + 2, int(fact.sum())).font = Font(bold=True)
+        col_fact = get_column_letter(c0 + 2)
+        tr = len(names) + 3
+        ws.cell(tr, c0 + 2, f'=SUM({col_fact}3:{col_fact}{tr - 1})').font = Font(bold=True)
         # Уникальный = remove duplicates of Объект over the whole list (first occurrence), counted by employee region
         first_occ = sub.sort_values(['day', 'dt']).drop_duplicates('Контр-агент/Врач')
         uniq = first_occ['ФП'].map(reg_of).value_counts()
@@ -73,8 +75,9 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
             for j, v in enumerate([rg, int(kol.get(rg, 0)), int(uniq.get(rg, 0))], c0 + 4):
                 ws.cell(i, j, v).border = BOX
         rr = len(regions) + 3
-        ws.cell(rr, c0 + 5, int(kol.sum())).font = Font(bold=True)
-        ws.cell(rr, c0 + 6, int(uniq.sum())).font = Font(bold=True)
+        col_kol, col_uniq = get_column_letter(c0 + 5), get_column_letter(c0 + 6)
+        ws.cell(rr, c0 + 5, f'=SUM({col_kol}3:{col_kol}{rr - 1})').font = Font(bold=True)
+        ws.cell(rr, c0 + 6, f'=SUM({col_uniq}3:{col_uniq}{rr - 1})').font = Font(bold=True)
     for j, w in enumerate([34, 18, 8, 2, 18, 8, 11, 2, 34, 18, 8, 2, 18, 8, 11], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
 
@@ -83,17 +86,22 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
     _hdr(ws, 1, ['Дата', '№', 'МП', 'Регион', 'К контрагенту', 'К доктору', 'Жами', 'Шубҳали', 'Комментария'])
     r = 2
     for day, g in mp.groupby('day', sort=True):
-        tot = [0, 0, 0, 0]
+        start = r
         for n, (name, h) in enumerate(sorted(g.groupby('ФП'), key=lambda x: x[0].lower()), 1):
             a = int((h['Тип'] == 'К контрагенту').sum()); d = int((h['Тип'] == 'К доктору').sum()); s = int(h['Шубҳали'].sum())
-            vals = [day.strftime('%d.%m'), n, name, h['Иш ҳудуди'].iloc[0], a, d, a + d, s, _comment(h)]
+            vals = [day.strftime('%d.%m'), n, name, h['Иш ҳудуди'].iloc[0], a, d, None, s, _comment(h)]
             for j, v in enumerate(vals, 1):
                 ws.cell(r, j, v).border = BOX
+            ws.cell(r, 7, f'=E{r}+F{r}')
             if vals[-1]:
                 ws.cell(r, 9).fill = YEL
-            tot = [tot[0] + a, tot[1] + d, tot[2] + a + d, tot[3] + s]; r += 1
-        for j, v in enumerate([day.strftime('%d.%m'), None, 'ИТОГО', None] + tot + [None], 1):
+            r += 1
+        end = r - 1
+        vals = [day.strftime('%d.%m'), None, 'ИТОГО', None, f'=SUM(E{start}:E{end})', f'=SUM(F{start}:F{end})',
+                None, f'=SUM(H{start}:H{end})', None]
+        for j, v in enumerate(vals, 1):
             c = ws.cell(r, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
+        ws.cell(r, 7, f'=E{r}+F{r}').font = Font(bold=True)
         r += 1
     for j, w in enumerate([8, 5, 34, 18, 12, 10, 8, 9, 80], 1):
         ws.column_dimensions[get_column_letter(j)].width = w
