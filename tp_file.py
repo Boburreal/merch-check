@@ -3,8 +3,12 @@ Sheets: Ежедневный (day blocks + ИТОГО), Ежемесячный (
 Аптека муаммолари (pharmacy-level issues), Локация ўзгаришлари, Изоҳ (rules).
 % ва ИТОГО/Итого ячейкалари (Ежедневный, Ежемесячный) ҳақиқий Excel формулалари (24.11.2026 дан; аввал
 фақат қиймат ёзиларди) - бошқа ячейка (Факт, Витрина ва ҳ.к.) қўлда ўзгартирилса, формулалар автоматик
-қайта ҳисобланади. «Ежемесячный» рақамлари (Bobur 02.12) Ежедневный / Визитлар тўлиқ варақларига SUMIFS/COUNTIFS
-билан боғланган. Ҳамма формулаларнинг кэш қийматлари fill_cache() да ёзилади - Protected View да ҳам рақамлар кўринади."""
+қайта ҳисобланади. Ежедневныйдаги "Кол-во дней" (F) устуни — фаол/нофаол тугма (02.12.2026 дан): қатор
+учун F=0 қилиб қўйилса, шу кун шу ТП учун кунлик ИТОГОдан ва Ежемесячный/ҳудуд жадвалидан СЧЁТЕСЛИМНОЖ/
+СУММЕСЛИМНОЖ орқали автоматик чиқиб кетади. LibreOffice орқали save қилинганда қийматлари кешланади,
+лекин формулалар сақланиб қолади.
+«Ежемесячный» рақамлари Ежедневный / Визитлар тўлиқ варақларига SUMIFS/COUNTIFS билан боғланган. Ҳамма
+формулаларнинг кэш қийматлари fill_cache() да ёзилади - Protected View да ҳам рақамлар кўринади."""
 import numpy as np
 import pandas as pd
 from openpyxl import Workbook
@@ -122,9 +126,11 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
                 ws.cell(r, 14).fill = YEL
             r += 1
         end = r - 1; trow = r
-        vals = [day.strftime('%d.%m'), None, 'ИТОГО', None, None, f'=COUNTA(C{start}:C{end})',
-                f'=SUM(G{start}:G{end})', f'=SUM(H{start}:H{end})', None,
-                f'=SUM(J{start}:J{end})', None, f'=SUM(L{start}:L{end})', None, None]
+        # F=0 qo'yilgan qator (Bobur kunni "hisobga olmaslik" uchun qo'lda nol qo'yadi) shu kunlik ИТОГОдан
+        # ham, pastdagi SUMIFS orqali Ежемесячныйдан ham chiqib ketadi.
+        vals = [day.strftime('%d.%m'), None, 'ИТОГО', None, None, f'=COUNTIF(F{start}:F{end},1)',
+                f'=SUMIFS(G{start}:G{end},F{start}:F{end},1)', f'=SUMIFS(H{start}:H{end},F{start}:F{end},1)', None,
+                f'=SUMIFS(J{start}:J{end},F{start}:F{end},1)', None, f'=SUMIFS(L{start}:L{end},F{start}:F{end},1)', None, None]
         for j, v in enumerate(vals, 1):
             c = ws.cell(trow, j, v); c.font = Font(bold=True); c.fill = GRN; c.border = BOX
         _pctf(trow)
@@ -160,7 +166,7 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     per = per.sort_values(['Регион', 'ТП'])
     cache = {}
     D, V = "Ежедневный!", f"'{VIS}'!"
-    sumd = lambda col, r: f"SUMIFS({D}${col}:${col},{D}$C:$C,$C{r})"
+    sumd = lambda col, r: f"SUMIFS({D}${col}:${col},{D}$C:$C,$C{r},{D}$F:$F,1)"
     pctf = lambda a, r: f"=IF($G{r}=0,0,{a}{r}/$G{r})"
     n_last = len(per) + 1
     for n, x in enumerate(per.itertuples(index=False), 1):
@@ -169,8 +175,10 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
                          if k in flagcnt and flagcnt[k].get(x.ТП, 0))
         if tpx.loc[tpx['ТП'] == x.ТП, 'Янги'].any():
             note = "ЯНГИ ТП; " + note
+        # F,G,H,J,L — Ежедневный дан (менежер номи С устунига мос ВА F=1, яъни кун "фаол" бўлса): Ежедневный да
+        # рақам ўзгартирилса ёки бирор кун F=0 қилинса, бу ерга ва ўнгдаги ҳудуд жадвалига ҳам таъсир қилади.
         vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион,
-                f"=COUNTIFS({D}$C:$C,$C{r})", '=' + sumd('G', r), '=' + sumd('H', r), pctf('H', r),
+                f"=COUNTIFS({D}$C:$C,$C{r},{D}$F:$F,1)", '=' + sumd('G', r), '=' + sumd('H', r), pctf('H', r),
                 '=' + sumd('J', r), pctf('J', r), '=' + sumd('L', r), pctf('L', r),
                 f'=COUNTIFS({V}$D:$D,$C{r},{V}$N:$N,"Да")', note]
         exp = [x.d, x.План, x.Факт, _pct(x.Факт, x.План), x.Витрина, _pct(x.Витрина, x.План),
