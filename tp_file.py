@@ -196,8 +196,8 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
     c0 = 17
     for j, h in enumerate(['Регион', 'План', 'Факт визит', '% визит', 'Витрина Мерч', '%', 'Касса Мерч', '%'], c0):
         x = ws.cell(1, j, h); x.font = HF; x.fill = HDR; x.border = BOX; x.alignment = Alignment(wrap_text=True, horizontal='center')
-    Q, R_, S, T, U, V, W = (get_column_letter(c0 + k) for k in range(7))  # Регион,План,Факт,%,Витрина,%,Касса (X — %Касса)
-    X = get_column_letter(c0 + 7)
+    # Ҳудуд қатори ҳам чап жадвалдан (Регион=E устуни) СУММЕСЛИ орқали олинади — шунда ҳам Ежедневный->Ежемесячный->
+    # ҳудуд жадвали занжири узилмайди.
     reg = per.groupby('Регион')[['План', 'Факт', 'Витрина', 'Касса']].sum().reset_index()
     rsum = lambda col, i: f"=SUMIFS(${col}$2:${col}${n_last},$E$2:$E${n_last},$Q{i})"
     rpct = lambda a, i: f"=IF($R{i}=0,0,{a}{i}/$R{i})"
