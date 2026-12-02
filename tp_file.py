@@ -157,8 +157,13 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
                          if k in flagcnt and flagcnt[k].get(x.ТП, 0))
         if tpx.loc[tpx['ТП'] == x.ТП, 'Янги'].any():
             note = "ЯНГИ ТП; " + note
-        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион, x.d, x.План, x.Факт, None,
-                x.Витрина, None, x.Касса, None, int(sus.get(x.ТП, 0)), note]
+        # F,G,H,J,L — Ежедневный листидан СЧЁТЕСЛИ/СУММЕСЛИ (менежер номи С устунига мос) орқали олинади:
+        # Ежедневный да рақам ўзгартирилса, бу ерга ва ўнгдаги ҳудуд жадвалига ҳам таъсир қилади.
+        vals = [(period_label or MON[days.day.max().month]), n, x.ТП, 'ТП', x.Регион,
+                f'=COUNTIF(Ежедневный!$C:$C,C{row})', f'=SUMIF(Ежедневный!$C:$C,C{row},Ежедневный!$G:$G)',
+                f'=SUMIF(Ежедневный!$C:$C,C{row},Ежедневный!$H:$H)', None,
+                f'=SUMIF(Ежедневный!$C:$C,C{row},Ежедневный!$J:$J)', None,
+                f'=SUMIF(Ежедневный!$C:$C,C{row},Ежедневный!$L:$L)', None, int(sus.get(x.ТП, 0)), note]
         for j, v in enumerate(vals, 1):
             c = ws.cell(row, j, v); c.border = BOX
         _pctf2(row)
@@ -176,9 +181,14 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
         x = ws.cell(1, j, h); x.font = HF; x.fill = HDR; x.border = BOX; x.alignment = Alignment(wrap_text=True, horizontal='center')
     Q, R_, S, T, U, V, W = (get_column_letter(c0 + k) for k in range(7))  # Регион,План,Факт,%,Витрина,%,Касса (X — %Касса)
     X = get_column_letter(c0 + 7)
+    # Ҳудуд қатори ҳам чап жадвалдан (Регион=E устуни) СУММЕСЛИ орқали олинади — шунда ҳам Ежедневный->Ежемесячный->
+    # ҳудуд жадвали занжири узилмайди.
     reg = per.groupby('Регион')[['План', 'Факт', 'Витрина', 'Касса']].sum().reset_index()
+    left_rng = f'$E$2:$E${rr - 1}'
     for i, x in enumerate(reg.itertuples(index=False), 2):
-        vals = [x.Регион, x.План, x.Факт, None, x.Витрина, None, x.Касса, None]
+        vals = [x.Регион, f'=SUMIF({left_rng},{Q}{i},$G$2:$G${rr - 1})', f'=SUMIF({left_rng},{Q}{i},$H$2:$H${rr - 1})',
+                None, f'=SUMIF({left_rng},{Q}{i},$J$2:$J${rr - 1})', None,
+                f'=SUMIF({left_rng},{Q}{i},$L$2:$L${rr - 1})', None]
         for j, v in enumerate(vals, c0):
             c = ws.cell(i, j, v); c.border = BOX
         ws.cell(i, c0 + 3, f'=IFERROR({S}{i}/{R_}{i},0)').number_format = '0%'

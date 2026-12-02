@@ -60,9 +60,11 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
         for j, h in enumerate(['Регион', 'Кол-во', 'Уникальный'], c0 + 4):
             x = ws.cell(2, j, h); x.font = Font(bold=True); x.fill = GRN; x.border = BOX
         sub = mp[mp['Тип'] == typ]
-        fact = sub.groupby('ФП').size()
+        src_col = 'E' if typ == 'К контрагенту' else 'F'   # Ежедневный!E = К контрагенту, F = К доктору
+        name_col = get_column_letter(c0)
         for i, n in enumerate(names, 3):
-            for j, v in enumerate([n, reg_of.get(n, '—'), int(fact.get(n, 0))], c0):
+            vals = [n, reg_of.get(n, '—'), f'=SUMIF(Ежедневный!$C:$C,{name_col}{i},Ежедневный!${src_col}:${src_col})']
+            for j, v in enumerate(vals, c0):
                 ws.cell(i, j, v).border = BOX
         col_fact = get_column_letter(c0 + 2)
         tr = len(names) + 3
