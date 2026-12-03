@@ -258,7 +258,8 @@ merch_summary(tp, merch)
 m = tp[['id']].merge(merch, on='id', how='left') if len(merch) else tp[['id']].assign(category=None)
 tp['f_closeup'] = m['category'].eq('suspicious').values
 tp.loc[tp['f_closeup'], 'Шубҳали'] = True
-tp.loc[tp['f_closeup'], 'Изоҳ'] = (tp.loc[tp['f_closeup'], 'Изоҳ'] + '; Мерч фотоси яқин пландан (аптека кўринмайди)').str.strip('; ')
+if tp['f_closeup'].any():
+    tp.loc[tp['f_closeup'], 'Изоҳ'] = (tp.loc[tp['f_closeup'], 'Изоҳ'] + '; Мерч фотоси яқин пландан (аптека кўринмайди)').str.strip('; ')
 tp = remember(tp, 'ТП', 'tp')
 mp = remember(mp, 'МП', 'mp')
 
