@@ -1,6 +1,8 @@
 name: Roster update (ТП -> МП, yangi МП)
 on:
   workflow_dispatch:
+    inputs:
+      line: {description: "Бир қатор: MOVE|Фамилия Имя|Регион ёки NEW|...; бўш бўлса ROSTER_UPDATE secret ишлатилади", default: ""}
 permissions:
   contents: write
 concurrency:
@@ -18,6 +20,7 @@ jobs:
         env:
           ROSTER_KEY: ${{ secrets.ROSTER_KEY }}
           ROSTER_UPDATE: ${{ secrets.ROSTER_UPDATE }}
+          ROSTER_LINE: ${{ inputs.line }}
       - run: |
           git config user.name "merch-bot"; git config user.email "bot@users.noreply.github.com"
           git add data/roster.enc && git diff --cached --quiet && exit 0
