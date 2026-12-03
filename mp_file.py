@@ -13,6 +13,14 @@ SHORT = {'gap': 'тез ёпилган', 'loc': 'локацияси ўзгарг
          'over7': 'бир аптекага 7+ визит'}
 
 
+def _rk(region):
+    """Регион тартиби: алифбо бўйича ('г.Ташкент' -> 'ташкент г'), номаълум ('—') охирида."""
+    r = str(region or '—').strip()
+    if r in ('—', '', 'nan'):
+        return (1, '')
+    return (0, r.lower().replace('г.', '').replace('р.', '').strip())
+
+
 def _comment(g):
     parts = [f"{int(g['f_' + k].sum())} та {v}" for k, v in SHORT.items() if 'f_' + k in g and g['f_' + k].sum()]
     if g['Янги'].any():
@@ -52,7 +60,9 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
     names = order + [n for n in sorted(mp['ФП'].unique()) if n not in order]
     reg_of = dict(zip(people['name'], people['region']))
     reg_of.update(mp.groupby('ФП')['Иш ҳудуди'].first().to_dict())
-    regions = list(dict.fromkeys([reg_of.get(n, '—') for n in names]))
+    # Bobur 03.12: регионлар тартиб билан (алифбо), ҳар регион ичида исмлар алифбо бўйича
+    names = sorted(names, key=lambda n: _rk(reg_of.get(n, '—')) + (str(n).lower(),))
+    regions = sorted(dict.fromkeys([reg_of.get(n, '—') for n in names]), key=_rk)
     for c0, typ in ((1, 'К контрагенту'), (9, 'К доктору')):
         ws.cell(1, c0, typ).font = Font(bold=True); ws.cell(1, c0 + 4, typ).font = Font(bold=True)
         for j, h in enumerate(['ФП', 'Регион', 'Факт'], c0):
@@ -89,7 +99,7 @@ def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
     r = 2
     for day, g in mp.groupby('day', sort=True):
         start = r
-        for n, (name, h) in enumerate(sorted(g.groupby('ФП'), key=lambda x: x[0].lower()), 1):
+        for n, (name, h) in enumerate(sorted(g.groupby('ФП'), key=lambda x: _rk(x[1]['Иш ҳудуди'].iloc[0]) + (x[0].lower(),)), 1):
             a = int((h['Тип'] == 'К контрагенту').sum()); d = int((h['Тип'] == 'К доктору').sum()); s = int(h['Шубҳали'].sum())
             vals = [day.strftime('%d.%m'), n, name, h['Иш ҳудуди'].iloc[0], a, d, None, s, _comment(h)]
             for j, v in enumerate(vals, 1):

@@ -1,5 +1,6 @@
 """Apply a roster change from the GitHub secret ROSTER_UPDATE (names stay out of the public repo and logs).
-Lines (tab or | separated):   NEW|Фамилия Имя|Регион   -> add to МП list
+Lines (tab or | separated):   DEL|Фамилия Имя          -> remove from both lists
+                              NEW|Фамилия Имя|Регион   -> add to МП list
                               MOVE|Фамилия Имя|Регион  -> remove from ТП list, add to МП list (region from ТП row if known)
 Only counts are printed."""
 import os, sys
@@ -14,13 +15,20 @@ tp, mp = parts['tp'].copy(), parts['mp'].copy()
 for c in ('name', 'region', 'key'):
     if c not in mp:
         mp[c] = ''
-added = moved = dup = missing = 0
+added = moved = dup = missing = deleted = 0
 for line in txt.splitlines():
     f = [x.strip() for x in line.replace('\t', '|').split('|')]
+    if len(f) >= 2 and f[0].upper() == 'DEL':
+        k = R.key(f[1]); n0 = len(tp) + len(mp)
+        tp, mp = tp[tp['key'] != k], mp[mp['key'] != k]
+        deleted += n0 - len(tp) - len(mp)
+        continue
     if len(f) < 3 or f[0].upper() not in ('NEW', 'MOVE'):
         continue
     kind, name, region = f[0].upper(), f[1], f[2]
     k = R.key(name)
+    if k == 'фамилия имя' or '->' in region:     # template/help line pasted into the secret - not a person
+        continue
     if kind == 'MOVE':
         m = tp['key'] == k
         if m.any():
@@ -36,5 +44,5 @@ for line in txt.splitlines():
     added += 1
 parts['tp'], parts['mp'] = tp, mp
 R.save(parts)
-print(f"::notice::roster updated: added to МП {added}, removed from ТП {moved}, already in МП {dup}, not found in ТП {missing}; "
+print(f"::notice::roster updated: added to МП {added}, removed from ТП {moved}, already in МП {dup}, not found in ТП {missing}, deleted {deleted}; "
       f"now ТП={len(tp)} МП={len(mp)}")
