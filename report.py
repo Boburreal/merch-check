@@ -187,6 +187,13 @@ if os.environ.get('NO_REGROUP'):            # tarixiy oylar: shu paytdagi roster
     raw_tp, raw_mp = vcache.get('tp', f1, d2), vcache.get('mp', f1, d2)
 else:
     raw_tp, raw_mp = R.regroup(vcache.get('tp', f1, d2), vcache.get('mp', f1, d2), tp_people, mp_people)   # roster decides ТП / МП
+    # Sales'da лавозими "Медицинский" бўлган визитлар ТП ҳисоботидан ташланиб, ҳеч қаерга тушмай қоларди -> МП га
+    _med = raw_tp['Фарм. пред'].fillna('').str.contains(r'\(\s*Медицин[^()]*\)\s*$', regex=True) if len(raw_tp) else pd.Series([], dtype=bool)
+    if _med.any():
+        print(f"::notice::Sales лавозими МП, рўйхатда ТП: {int(_med.sum())} визит, "
+              f"{raw_tp.loc[_med, 'Фарм. пред'].map(R.key).nunique()} киши -> МП ҳисоботига")
+        raw_mp = pd.concat([raw_mp, raw_tp[_med].assign(src=raw_tp.loc[_med, 'src'] if 'src' in raw_tp else 4)], ignore_index=True)
+        raw_tp = raw_tp[~_med].reset_index(drop=True)
 tp = prepare(raw_tp, 'ТП', loc_log)
 tp = tp[~tp['Лавозим'].str.contains('Медицин')]
 mp = prepare(raw_mp, 'МП', loc_log)
