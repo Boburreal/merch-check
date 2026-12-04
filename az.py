@@ -17,6 +17,9 @@ MIN_TP = 1    # kam vizitli kunlarda (masalan yakshanba) ham xodim tanlash uchun
 TOPUP, TOPUP_HOUR = 3, 16   # bugungi kun uchun: TOPUP_HOUR dan keyin kunlik maqsad PER_DAY+TOPUP ga ko'tariladi
                             # (tushdan keyingi vizitlar ham namunaga kirsin, lekin alohida kun bo'lib emas - shu kunning o'ziga qo'shiladi)
 STORE = {'tp': 'az_file', 'mp': 'az_file_mp'}
+DEFAULT_GROUP = 'mp'        # 04.12.2026: ТП yo'q, faqat МП (ТП qo'lda: group=tp)
+EXTRA_MIN, EXTRA_STOP = 20, (16, 55)   # bugungi maqsaddan keyin: Gemini limiti yetsa, ishga tushgandan 20 daqiqagacha
+                                       # (va 16:55 dan kechikmay) qo'shimcha МП lar 2 tadan qo'shiladi
 LABEL = {'tp': 'ТП', 'mp': 'МП'}
 FULL2SHORT = {'Бухарская': 'Бухара', 'Джизакская': 'Джизак', 'Навоийская': 'Наваи', 'Р.Каракалпакстан': 'Нукус',
               'Самаркандская': 'Самарканд', 'Сурхандарьинская': 'Термез', 'Наманганская': 'Наманган', 'Хорезмская': 'Ургенч',
@@ -28,19 +31,20 @@ SHORT = {'бух': 'Бухара', 'джиз': 'Джизак', 'дж': 'Джиз
 MON = {1: 'Январь', 2: 'Февраль', 3: 'Март', 4: 'Апрель', 5: 'Май', 6: 'Июнь', 7: 'Июль', 8: 'Август',
        9: 'Сентябрь', 10: 'Октябрь', 11: 'Ноябрь', 12: 'Декабрь'}
 
-PROMPT = """This is an audio recording made by a pharmaceutical sales representative (ТП) during a visit to a pharmacy in
+PROMPT = """This is an audio recording made by a pharmaceutical medical representative (МП) during a visit to a pharmacy in
 Uzbekistan (Uzbek, Russian or Tajik speech; often street or shop noise). Our products: Риномакс, Форсил, Риноксил,
 Мирамистин, Эрегра, Тивомакс, Триомакс, Альцетро, Авирол.
 Step 1 - listen to the WHOLE recording and write a faithful short transcript with speaker turns R: (rep) and P: (pharmacist/other),
 [...] for unclear parts, "[no speech]" only if nobody talks. Do NOT invent words.
 Step 2 - ONLY from that transcript write the manager's check comment in Uzbek Cyrillic: say WHAT THE CONVERSATION WAS ABOUT,
-short and concrete (1-2 sentences), for example:
+COMPLETE and concrete (2-4 full sentences, nothing important left out): every one of our products that was named and what was
+said about it, stock numbers if heard, prices/orders/bonuses, the pharmacist's answer or objection, and what was agreed. Examples:
 - which of our products were named and what was said about them ("Риномакс ва Форсил ҳақида гапирилди, Форсил тугаган"),
 - stock / remains asked ("Остатка олинди: Форсил 13 та, Риноксил 25 та"), sales discussed ("Товарлар сотилиши таҳлил қилинди"),
 - an order or promotion / акция / бонус discussed ("Акция ҳақида гапирилди (5+1)", "Заявка олинди"), merchandising ("Мерч ҳақида гапирилди"),
 - if the talk is NOT about our work, name its topic: "Иш ҳақида эмас: шахсий суҳбат (оила, соғлиқ ҳақида)", "Иш ҳақида эмас: бошқа мижоз билан савдо",
 - "Маълумот йўқ (овоз йўқ / фақат шовқин)" when nobody talks or nothing can be understood.
-Write only what is really heard; never guess.
+Write only what is really heard; never guess. Do not cut the comment short - finish every sentence.
 Rules: the comment may name a product ONLY if that product is audible in your transcript; "Маълумот йўқ" ONLY if the transcript is "[no speech]".
 Return ONLY JSON {"transcript": "...", "comment": "...", "speech_seconds": number}"""
 
@@ -392,6 +396,23 @@ def backlog(grp='tp', send=True):
     return changed
 
 
+def _seen(ws, d):
+    """(checked this month, last day seen, already in day d) - person keys from the file's blocks."""
+    checked, last_seen, exclude = set(), {}, set()
+    for b in blocks(ws):
+        try:
+            bd = dt.date(d.year, int(b[0][3:5]), int(b[0][:2]))
+        except Exception:
+            continue
+        for m in b[1]:
+            last_seen[key(m)] = max(last_seen.get(key(m), ''), bd.isoformat())
+            if bd.month == d.month and bd.year == d.year:
+                checked.add(key(m))
+            if bd == d:
+                exclude.add(key(m))
+    return checked, last_seen, exclude
+
+
 def run(days, send=True, grp='tp'):
     """Add blocks for the given days (oldest first, so the newest ends on top) and send the file. grp: 'tp' or 'mp'.
     For TODAY specifically, a day that already has a block is topped up with more people instead of being skipped:
@@ -406,8 +427,10 @@ def run(days, send=True, grp='tp'):
     import os as _o
     if _o.environ.get('AZ_REDO'):
         print(f"::notice::az redo: removed old blocks {[f'{d:%d.%m}' for d in days if drop_day(ws, f'{d:%d.%m}')]}")
+    t_start = dt.datetime.now(TZ)
     refilled = refill(ws, 1 if grp == 'tp' else 4)
     today_ = dt.datetime.now(TZ).date()
+    want_extra = today_ in days and grp == 'mp'
     have_counts = {b[0]: len(b[1]) for b in blocks(ws)} if not getattr(wb, '_az_tmpl', 0) else {}
 
     def target_for(d):
@@ -424,10 +447,10 @@ def run(days, send=True, grp='tp'):
             need = target_for(d) - have_counts[dd]
             if need > 0:
                 plan.append((d, need, False))
-    if not plan and not refilled:
+    if not plan and not refilled and not want_extra:
         print(f"::notice::az {grp}: nothing new"); return
     regions = {}
-    if plan:
+    if plan or want_extra:
         all_days = [d for d, _, _ in plan]
         d1_ = min(all_days).replace(day=1)
         try:
@@ -442,18 +465,7 @@ def run(days, send=True, grp='tp'):
         s = login()
     added, topped = [], []
     for d, need, is_new in plan:
-        checked, last_seen, exclude = set(), {}, set()
-        for b in blocks(ws):
-            try:
-                bd = dt.date(d.year, int(b[0][3:5]), int(b[0][:2]))
-            except Exception:
-                continue
-            for m in b[1]:
-                last_seen[key(m)] = max(last_seen.get(key(m), ''), bd.isoformat())
-                if bd.month == d.month and bd.year == d.year:
-                    checked.add(key(m))
-                if bd == d:
-                    exclude.add(key(m))
+        checked, last_seen, exclude = _seen(ws, d)
         rows = pick(d, v, checked, last_seen, seed=d.toordinal() if is_new else d.toordinal() + 1000,
                     grp=grp, regions=regions, exclude=exclude, limit=need)
         if not rows:
@@ -470,6 +482,29 @@ def run(days, send=True, grp='tp'):
             topped.append((d, rows))
         kind = 'янги' if is_new else 'қўшимча (туш. кейин)'
         print(f"::notice::az {grp} {d} [{kind}]: {len({r['who'] for r in rows})} {LABEL[grp]}, {len(rows)} rows")
+    # Qo'shimcha МП (Bobur 04.12): bugungi maqsad bajarilgach, Gemini limiti yetsa va vaqt chegarasidan oshmasa
+    extra_rows = []
+    if want_extra and f"{today_:%d.%m}" in {b[0] for b in blocks(ws)}:
+        stop = min(t_start + dt.timedelta(minutes=EXTRA_MIN),
+                   dt.datetime.combine(today_, dt.time(*EXTRA_STOP), TZ))
+        k = 0
+        while dt.datetime.now(TZ) < stop:
+            checked, last_seen, exclude = _seen(ws, today_)
+            rows = pick(today_, v, checked, last_seen, seed=today_.toordinal() + 2000 + k, grp=grp,
+                        regions=regions, exclude=exclude, limit=2)
+            k += 1
+            if not rows:
+                break
+            listen(s, rows)
+            bad = {r['who'] for r in rows if r['comment'].startswith('Текширилмади (ИИ лимити)')}
+            ok = [r for r in rows if r['who'] not in bad]
+            if ok:
+                append_to_block(ws, today_, ok); extra_rows += ok
+            if bad:                               # free AI limit is over - stop, do not add half-checked people
+                break
+        if extra_rows:
+            print(f"::notice::az {grp} {today_} [қўшимча]: +{len({r['who'] for r in extra_rows})} {LABEL[grp]}, {len(extra_rows)} rows")
+            topped.append((today_, extra_rows))
     if added and grp == 'tp':
         target = max(d for d, _ in added).month
         if any(int(b[0][3:5]) != target for b in blocks(ws) if b[0][3:5].isdigit()):
@@ -650,7 +685,7 @@ if __name__ == "__main__":
         d1 = dt.date.fromisoformat(os.environ["AZ_FROM"]); d2 = dt.date.fromisoformat(os.environ.get("AZ_TO") or os.environ["AZ_FROM"])
         want = {f"{d1 + dt.timedelta(days=i):%d.%m}" for i in range((d2 - d1).days + 1)}
         s_ = login()
-        for g in ((os.environ.get('AZ_GROUP') or 'tp,mp').split(',')):
+        for g in ((os.environ.get('AZ_GROUP') or DEFAULT_GROUP).split(',')):
             g = g.strip(); wb = load_file(g)
             if wb is None:
                 continue
@@ -736,7 +771,7 @@ if __name__ == "__main__":
         cur_mm = f"{today.month:02d}"
         from telegram import send_file, send_text
         any_sent = False
-        for g in ((os.environ.get('AZ_GROUP') or 'tp,mp').split(',')):
+        for g in ((os.environ.get('AZ_GROUP') or DEFAULT_GROUP).split(',')):
             g = g.strip()
             wb = None
             if mm != cur_mm and g == 'tp':                  # ТП: o'tgan oylar alohida arxivlanadi (oy almashganda)
@@ -789,13 +824,13 @@ if __name__ == "__main__":
         d1 = dt.date.fromisoformat(os.environ["AZ_FROM"]) if os.environ.get("AZ_FROM") else today
         d2 = dt.date.fromisoformat(os.environ["AZ_TO"]) if os.environ.get("AZ_TO") else today
         _days = [d1 + dt.timedelta(days=i) for i in range((d2 - d1).days + 1)]
-        for _g in ((os.environ.get('AZ_GROUP') or 'tp,mp').split(',')):
+        for _g in ((os.environ.get('AZ_GROUP') or DEFAULT_GROUP).split(',')):
             try:
                 run(_days, grp=_g.strip())
             except Exception as e:
                 print(f"::error::az {_g}: {str(e)[:200]}")
         if not os.environ.get("AZ_NO_BACKLOG"):        # old days only AFTER the new day + unchecked rows of BOTH groups (ТП used to eat МП's limit)
-            for _g in ((os.environ.get('AZ_GROUP') or 'tp,mp').split(',')):
+            for _g in ((os.environ.get('AZ_GROUP') or DEFAULT_GROUP).split(',')):
                 try:
                     backlog(_g.strip())
                 except Exception as e:

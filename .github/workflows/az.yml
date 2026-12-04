@@ -1,7 +1,7 @@
 name: Аудиозаписи (qo'lda)
 on:
   schedule:
-    # Hammasi BUGUNGI kunni tekshiradi (19.11.2026 dan): 13:10 ertalabki 6 ТП/МП, 16:10 tushdan keyin +3 ta
+    # Faqat МП (04.12.2026 dan). BUGUNGI kun: 13:10 6 МП, 16:10 +3 МП; limit yetsa har ishda yana +2 tadan (≤20 daq, 16:55 gacha)
     - cron: '10 8 * * *'      # 13:10 Toshkent (Worker ham shu vaqtda ishga tushiradi; takror bo'lsa 'nothing new')
     - cron: '10 10 * * 1-6'   # 15:10 Toshkent, Душ-Шан: Google vaqtincha uzilishida qayta urinish (refill, yangi kun ochmaydi)
     - cron: '10 11 * * 1-6'   # 16:10 Toshkent, Душ-Шан: tushdan keyingi qo'shimcha (+3 ТП/МП), 17:05dagi report'dan oldin
@@ -11,7 +11,7 @@ on:
       to: {description: "YYYY-MM-DD", default: ""}
       mode: {description: "bo'sh / split / review / relisten / recheck / resend_month / stats / keycheck", default: ""}
       model: {description: "Gemini model (bo'sh = avtomatik)", default: ""}
-      group: {description: "tp / mp / tp,mp (bo'sh = ikkalasi)", default: ""}
+      group: {description: "mp / tp / tp,mp (bo'sh = faqat mp)", default: ""}
       redo: {description: "1 = shu kunlar blokini o'chirib qaytadan tuzish", default: ""}
       region: {description: "faqat shu hudud (masalan Андижан), bo'sh = hammasi", default: ""}
       month: {description: "resend_month uchun: MM (masalan 10)", default: ""}
