@@ -31,7 +31,17 @@ def _comment(g):
 def _fuzzy(k, keymap):
     """Sales'даги ёзилиши рўйхатдагидан бироз фарқ қилса (Абдулло/Абдулла, Отабоева/Отабаева, исм-фамилия
     ўрни алмашган) - рўйхатдаги битта энг яқин исмга боғлайди; икки хил номзод бўлса боғламайди."""
-    import difflib
+    import difflib, re
+    if re.search(r'[a-z]', k):                     # лотинча ёзилган (To'xtasherov Jasurbek) -> кирилл, фамилия + исм боши бўйича
+        t = k
+        for a, b in (("o'", 'у'), ("g'", 'г'), ('sh', 'ш'), ('ch', 'ч'), ('yo', 'е'), ('yu', 'ю'), ('ya', 'я'), ('x', 'х'), ('j', 'ж'), ('q', 'к'), ('h', 'х')):
+            t = t.replace(a, b)
+        t = ''.join(dict(zip('abdefgiklmnoprstuvyz', 'абдефгиклмнопрстувйз')).get(c, c) for c in t).replace("'", '')
+        tw = t.split()
+        hit = [c for c in keymap if len(c.split()) >= 2 and len(tw) >= 2 and c.split()[1][:4] == tw[1][:4]
+               and difflib.SequenceMatcher(None, c.split()[0], tw[0]).ratio() >= 0.8]
+        if len(hit) == 1:
+            return keymap[hit[0]]
     w = k.split()
     if len(w) == 2 and f"{w[1]} {w[0]}" in keymap:
         return keymap[f"{w[1]} {w[0]}"]

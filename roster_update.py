@@ -7,7 +7,7 @@ import os, sys
 import pandas as pd
 import roster as R
 
-txt = (os.environ.get("ROSTER_LINE", "").strip() or os.environ.get("ROSTER_UPDATE", "")).strip()
+txt = (os.environ.get("ROSTER_LINE", "").strip().replace(" ~ ", "\n") or os.environ.get("ROSTER_UPDATE", "")).strip()   # input: qatorlar " ~ " bilan
 if not txt:
     print("::error::ROSTER_UPDATE secret is empty"); sys.exit(1)
 parts = R.load()
