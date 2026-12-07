@@ -328,7 +328,7 @@ elif MODE == "weekly":              # same Excel format as the daily files (Фа
     mtype = mp['Тип визита'].fillna('').str.lower()
     mp_doc, mp_ph = mp[mtype.str.contains('врач')], mp[~mtype.str.contains('врач')]
     uq = lambda d: len(d.drop_duplicates('Контр-агент/Врач'))
-    short = ["ТП", f"Факт визит {fact}", f"Уникальный {tp_uniq}", "",
+    short = (["ТП", f"Факт визит {fact}", f"Уникальный {tp_uniq}", ""] if len(tp) else []) + [
              "МП Контрагент", f"Факт визит {len(mp_ph)}", f"Уникальный {uq(mp_ph)}", "",
              "МП Врач", f"Факт визит {len(mp_doc)}", f"Уникальный {uq(mp_doc)}"]
     msg = [f"📊 <b>{title}</b>", "",
