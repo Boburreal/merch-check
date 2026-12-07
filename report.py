@@ -216,6 +216,10 @@ if _force and len(raw_mp):          # qo'lda: shu odamlarning aptekaga vizitlari
     _kt = raw_tp['Фарм. пред'].map(R.key)
     raw_tp.loc[_kt.isin(_canon), 'Фарм. пред'] = [f"{_canon[k]} (Торг Пред)" for k in _kt[_kt.isin(_canon)]]
     print(f"::notice::FORCE_TP: {len(_force)} киши, {len(_mv)} аптека визити МП -> ТП")
+_mpx = {R.key(x) for x in (os.environ.get('MP_EXCLUDE') or '').split(';') if x.strip()}
+if _mpx:                            # qo'lda: shu odamlar МП hisobotida ko'rinmasin (masalan o'sha oyda ТП bo'lganlar)
+    mp_people = mp_people[~mp_people['key'].isin(_mpx)].reset_index(drop=True)
+    print(f"::notice::MP_EXCLUDE: {len(_mpx)} киши МП рўйхатидан олинди")
 tp = prepare(raw_tp, 'ТП', loc_log)
 tp = tp[~tp['Лавозим'].str.contains('Медицин')]
 mp = prepare(raw_mp, 'МП', loc_log)

@@ -13,6 +13,8 @@ on:
       only_mp: {description: "1 = фақат МП файли", default: ""}
       no_regroup: {description: "1 = эски ойлар учун: ҳозирги roster билан қайта гуруҳламасдан, Sales лойиҳаси бўйича", default: ""}
       force_tp: {description: "Фамилия Имя;... — shu odamlarning apteka vizitlari ТП deb (eski oylar uchun)", default: ""}
+      tp_zero: {description: "Ф.И.|Регион;... — ТП ойлик жадвалида визитсиз ҳам турсин", default: ""}
+      mp_exclude: {description: "Ф.И.;... — МП ҳисоботида кўрсатилмасин", default: ""}
       claude_drop: {description: "1 = /tmp/*.xlsx ни drop/ га шифрлаб қўшиш (Claude ўзи кўриши учун, Telegram'дан ташқари)", default: ""}
 permissions:
   contents: write
@@ -59,6 +61,8 @@ jobs:
           ONLY_MP: ${{ inputs.only_mp }}
           NO_REGROUP: ${{ inputs.no_regroup }}
           FORCE_TP: ${{ inputs.force_tp }}
+          TP_ZERO: ${{ inputs.tp_zero }}
+          MP_EXCLUDE: ${{ inputs.mp_exclude }}
           AUTO: ${{ github.event_name == 'schedule' && '1' || inputs.auto }}
       - name: Тест натижалари → саҳифа
         if: always() && steps.m.outputs.mode == 'daily'

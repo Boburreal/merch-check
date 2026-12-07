@@ -28,13 +28,27 @@ def _comment(g):
     return "; ".join(parts)
 
 
+def _fuzzy(k, keymap):
+    """Sales'даги ёзилиши рўйхатдагидан бироз фарқ қилса (Абдулло/Абдулла, Отабоева/Отабаева, исм-фамилия
+    ўрни алмашган) - рўйхатдаги битта энг яқин исмга боғлайди; икки хил номзод бўлса боғламайди."""
+    import difflib
+    w = k.split()
+    if len(w) == 2 and f"{w[1]} {w[0]}" in keymap:
+        return keymap[f"{w[1]} {w[0]}"]
+    best = [(difflib.SequenceMatcher(None, k, c).ratio(), c) for c in keymap]
+    best = sorted([b for b in best if b[0] >= 0.86 and b[1][:3] == k[:3]], reverse=True)
+    if best and (len(best) == 1 or best[0][0] - best[1][0] > 0.05):
+        return keymap[best[0][1]]
+    return None
+
+
 def build(path, title, mp: pd.DataFrame, people: pd.DataFrame):
     mp = mp.copy()
     mp['Тип'] = mp['Тип визита'].map(lambda s: 'К доктору' if 'врач' in str(s).lower() else 'К контрагенту')
     order = list(people['name'])
     keymap = dict(zip(people['key'], people['name']))
     import roster as R
-    mp['ФП'] = mp['МП'].map(lambda n: keymap.get(R.key(n), n))
+    mp['ФП'] = mp['МП'].map(lambda n: keymap.get(R.key(n)) or _fuzzy(R.key(n), keymap) or n)
     wb = Workbook()
     first = True
     for typ in ('К доктору', 'К контрагенту'):

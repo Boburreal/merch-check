@@ -149,6 +149,13 @@ def build(path, month_title, tp, merch, seed, people, loc_changes, period_label=
                                  Факт=('Факт', 'sum'), Витрина=('Витрина', 'sum'), Касса=('Касса', 'sum')).reset_index()
     sus = tpx.groupby('ТП')['Шубҳали'].sum()
     flagcnt = {k: tpx.groupby('ТП')['f_' + k].sum() for k in SHORT if 'f_' + k in tpx}
+    import os as _os, roster as _R            # TP_ZERO="Ф.И.|Регион;..." - ро'йхатда турсин, визит бўлмаса ҳам (0 билан)
+    _have = set(per['ТП'].map(_R.key))
+    _z = [x.split('|') for x in (_os.environ.get('TP_ZERO') or '').split(';') if '|' in x]
+    _z = [(n.strip(), r.strip()) for n, r in _z if _R.key(n) not in _have]
+    if _z:
+        per = pd.concat([per, pd.DataFrame({'ТП': [n for n, _ in _z], 'Регион': [r for _, r in _z],
+                                            'd': 0, 'План': 0, 'Факт': 0, 'Витрина': 0, 'Касса': 0})], ignore_index=True)
     per = per.sort_values(['Регион', 'ТП'])
     def _pctf2(row):
         for col, num in ((9, 'H'), (11, 'J'), (13, 'L')):
