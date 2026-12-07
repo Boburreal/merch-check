@@ -194,6 +194,28 @@ else:
               f"{raw_tp.loc[_med, 'Фарм. пред'].map(R.key).nunique()} киши -> МП ҳисоботига")
         raw_mp = pd.concat([raw_mp, raw_tp[_med].assign(src=raw_tp.loc[_med, 'src'] if 'src' in raw_tp else 4)], ignore_index=True)
         raw_tp = raw_tp[~_med].reset_index(drop=True)
+_force = {R.key(x) for x in (os.environ.get('FORCE_TP') or '').split(';') if x.strip()}
+import re
+if _force:                          # ТП ro'yxatida yo'q bo'lsa (masalan keyin МП ga o'tkazilgan) - shu hisobot uchun ТП deb qo'shiladi
+    _add = mp_people[mp_people['key'].isin(_force - set(tp_people['key']))]
+    if len(_add):
+        tp_people = pd.concat([tp_people, _add.assign(plan=R.DEFAULT_PLAN)], ignore_index=True)
+if _force and len(raw_mp):          # qo'lda: shu odamlarning aptekaga vizitlari ТП deb hisoblanadi (masalan noyabr: oy o'rtasida МП ga o'tganlar)
+    _role = lambda n: re.sub(r'\s*\([^()]*\)\s*$', '', str(n)).strip()
+    _all = pd.concat([raw_tp, raw_mp], ignore_index=True)
+    _canon = {}
+    for _n in _all['Фарм. пред'].dropna():
+        _k = R.key(_n)
+        if _k in _force and 'Торг' in str(_n) and _k not in _canon:
+            _canon[_k] = _role(_n)                     # ТП dagi yozilishi (hudud prefiksi bilan)
+    _km = raw_mp['Фарм. пред'].map(R.key)
+    _sel = _km.isin(_force) & raw_mp['Тип визита'].fillna('').str.contains('аптек|контрагент', case=False)
+    _mv = raw_mp[_sel].copy()
+    _mv['Фарм. пред'] = [f"{_canon.get(R.key(x), _role(x))} (Торг Пред)" for x in _mv['Фарм. пред']]
+    raw_tp = pd.concat([raw_tp, _mv], ignore_index=True); raw_mp = raw_mp[~_sel].reset_index(drop=True)
+    _kt = raw_tp['Фарм. пред'].map(R.key)
+    raw_tp.loc[_kt.isin(_canon), 'Фарм. пред'] = [f"{_canon[k]} (Торг Пред)" for k in _kt[_kt.isin(_canon)]]
+    print(f"::notice::FORCE_TP: {len(_force)} киши, {len(_mv)} аптека визити МП -> ТП")
 tp = prepare(raw_tp, 'ТП', loc_log)
 tp = tp[~tp['Лавозим'].str.contains('Медицин')]
 mp = prepare(raw_mp, 'МП', loc_log)
