@@ -162,8 +162,8 @@ def short_text(tp, mp, label):
     uq = lambda d: len(d.drop_duplicates('Контр-агент/Врач'))
     mt = mp['Тип визита'].fillna('').str.lower()
     ph, doc = mp[~mt.str.contains('врач')], mp[mt.str.contains('врач')]
-    return "\n".join([label, "",
-                      f"ТП факт визит: {len(tp)}", f"Уникальный: {uq(tp)}", "",
+    tpl = [f"ТП факт визит: {len(tp)}", f"Уникальный: {uq(tp)}", ""] if len(tp) else []   # 12.2026: ТП yo'q
+    return "\n".join([label, ""] + tpl + [
                       f"ФП факт визит (контрагент): {len(ph)}", f"Уникальный: {uq(ph)}", "",
                       f"ФП факт визит (врач): {len(doc)}", f"Уникальный: {uq(doc)}"])
 
