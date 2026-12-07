@@ -45,18 +45,32 @@ def chat_id() -> int:
     return _CACHE
 
 
+def _post(method, tries=4, **kw):
+    """Telegram'ga POST - uzilish (Connection reset) bo'lsa 4 martagacha qayta uriniladi."""
+    import time
+    for t in range(tries):
+        try:
+            for f in (kw.get('files') or {}).values():
+                f.seek(0)
+            return requests.post(f"{API}/{method}", **kw)
+        except requests.exceptions.RequestException:
+            if t == tries - 1:
+                raise
+            time.sleep(10 * (t + 1))
+
+
 def send_text(text: str):
     for i in range(0, len(text), 4000):
-        r = requests.post(f"{API}/sendMessage", timeout=30,
-                          data={"chat_id": chat_id(), "text": text[i:i + 4000], "parse_mode": "HTML"})
+        r = _post("sendMessage", timeout=30,
+                  data={"chat_id": chat_id(), "text": text[i:i + 4000], "parse_mode": "HTML"})
         if not r.ok:
             raise RuntimeError(f"sendMessage {r.status_code}: {r.text[:150]}")
 
 
 def send_file(path: str, caption: str = ""):
     with open(path, "rb") as f:
-        r = requests.post(f"{API}/sendDocument", timeout=120,
-                          data={"chat_id": chat_id(), "caption": caption[:1000]}, files={"document": f})
+        r = _post("sendDocument", timeout=120,
+                  data={"chat_id": chat_id(), "caption": caption[:1000]}, files={"document": f})
     if not r.ok:
         raise RuntimeError(f"sendDocument {r.status_code}: {r.text[:150]}")
     try:                                   # «Asklepiy Визитлар» саҳифаси учун нусха (Cloudflare D1, vizit-inbox)
