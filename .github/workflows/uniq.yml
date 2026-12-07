@@ -1,0 +1,27 @@
+name: Uniq check (read-only, counts only)
+on:
+  workflow_dispatch:
+    inputs:
+      from: {description: "YYYY-MM-DD", required: true}
+      to: {description: "YYYY-MM-DD", required: true}
+      who: {description: "'Фамилия Имя;...' — faqat ha/yo'q sanaladi, log'da ism chiqmaydi", default: ""}
+jobs:
+  u:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements-bot.txt
+      - run: python uniq.py
+        env:
+          U_FROM: ${{ inputs.from }}
+          U_TO: ${{ inputs.to }}
+          UNIQ_WHO: ${{ inputs.who }}
+          SALES_LOGIN: ${{ secrets.SALES_LOGIN }}
+          SALES_PASSWORD: ${{ secrets.SALES_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ROSTER_KEY: ${{ secrets.ROSTER_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_D1_TOKEN: ${{ secrets.CF_D1_TOKEN }}
