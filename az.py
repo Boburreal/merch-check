@@ -302,7 +302,7 @@ def write_block(ws, day: dt.date, rows):
         if r['dur']:
             sec = int(round(r['dur']))
             dur = dt.time(min(sec // 60, 23), sec % 60)        # his file keeps m:ss in an h:mm cell
-        link = f"{BASE}/lists/visits/{r['id']}/result"
+        link = f"{__import__('sales').host(r.get('src', 1))}/lists/visits/{r['id']}/result"
         vals = [None, r['who'], r['reg'], f"{day:%d.%m}", f'"{r["obj"]}"', dur, r['comment'], link]
         for j, v in enumerate(vals, 1):
             c = ws.cell(i, j, v); c._style = copy.copy(dat[j - 1])
@@ -332,7 +332,7 @@ def append_to_block(ws, day: dt.date, rows):
         if r['dur']:
             sec = int(round(r['dur']))
             dur = dt.time(min(sec // 60, 23), sec % 60)
-        link = f"{BASE}/lists/visits/{r['id']}/result"
+        link = f"{__import__('sales').host(r.get('src', 1))}/lists/visits/{r['id']}/result"
         vals = [None, r['who'], r['reg'], dd, f'"{r["obj"]}"', dur, r['comment'], link]
         for j, v in enumerate(vals, 1):
             c = ws.cell(i, j, v); c._style = copy.copy(dat[j - 1])

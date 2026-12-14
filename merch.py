@@ -123,6 +123,16 @@ def pick_model():
 def download(url: str) -> bytes | None:
     if not url or not url.startswith("http"):
         return None
+    import sales
+    if any(url.startswith(o) for o in sales.OLD_HOSTS):     # cached link from the old Sales address (before 13.12.2026)
+        for p in sales.HOSTS:
+            try:
+                r = requests.get(sales.to_new(url, p), timeout=60)
+                if r.ok and r.headers.get("content-type", "").startswith("image"):
+                    return shrink(r.content)
+            except requests.RequestException:
+                pass
+        return None
     for _ in range(3):
         try:
             r = requests.get(url, timeout=60)
