@@ -12,15 +12,22 @@ def comps(t):
 home = s.get(B + "/", timeout=60).text
 links = sorted({h for h in re.findall(r'href="([^"#]+)"', home) if "salesask" in h or h.startswith("/")})
 print(f"::notice::menu={[l.replace(B,'') for l in links][:80]}")
-for p in ["/lists/companies", "/lists/companies/add_company", "/lists/doctors", "/lists/doctors/add", "/lists/doctors/create", "/lists/doctors/add_doctor"]:
-    r = s.get(B + p, timeout=60)
-    t = r.text
-    print(f"::notice::{p} hrefs={sorted({h.replace(B,'') for h in re.findall(r'href=\"([^\"#]+)\"', t) if '/lists/' in h and ('add' in h or 'create' in h or 'edit' in h)})[:15]}")
-    print(f"::notice::{p} status={r.status_code} final={r.url.replace(B,'')} comps={comps(t)} inputs={sorted(set(re.findall(r'(?:wire:model[.a-z]*|name)=\"([^\"]+)\"', t)))[:50]} ajax={re.findall(r'ajax[^,]{0,80}', t)[:2]} buttons={[re.sub(r'\s+',' ',b).strip()[:40] for b in re.findall(r'<button[^>]*>(.*?)</button>', t, re.S)][:15]}")
 # company wizard step for a known INN (no save)
 from baza import Wizard, unarr
+res = []
 for inn in ["303303592", "307757784", "999999999"]:
     w = Wizard(s); d = w.call({"inn": inn}, "next")["data"]
     f = unarr(d.get("fields")); f = f[0] if isinstance(f, list) and f and isinstance(f[0], dict) else f
     net = unarr(d.get("networkCompanies")) or []
-    print(f"::notice::wizard inn=***{inn[-3:]} step={d.get('step')} keys={sorted(d.keys())} field_keys={sorted(f.keys()) if isinstance(f, dict) else type(f).__name__} network_n={len(net) if isinstance(net, list) else net} net_keys={sorted(net[0].keys()) if isinstance(net, list) and net and isinstance(net[0], dict) else None}")
+    res.append(f"wizard inn=***{inn[-3:]} step={d.get('step')} keys={sorted(d.keys())} field_keys={sorted(f.keys()) if isinstance(f, dict) else type(f).__name__} network_n={len(net) if isinstance(net, list) else net} net_keys={sorted(net[0].keys()) if isinstance(net, list) and net and isinstance(net[0], dict) else None}")
+print("::notice::" + " || ".join(res))
+r = s.get(B + "/lists/doctors/add", timeout=60).text
+sel = {}
+for name in ["doctor_category_id", "specs[]", "work_places[]", "companies[]", "users[category_id][]"]:
+    m = re.search(r'name="' + re.escape(name) + r'"(.*?)</select>', r, re.S)
+    if m:
+        opts = re.findall(r'<option[^>]*value="([^"]*)"[^>]*>([^<]{0,40})', m.group(1))
+        src = re.search(r'data-(?:url|ajax[-a-z]*)="([^"]+)"', r[max(0, m.start()-600):m.start()+400])
+        sel[name] = (len(opts), opts[:6] if name in ("doctor_category_id", "users[category_id][]") else [], src.group(1).replace(B, '') if src else None)
+form = re.search(r'<form[^>]*action="([^"]+)"[^>]*method="([^"]+)"', r) or re.search(r'<form[^>]*method="([^"]+)"[^>]*action="([^"]+)"', r)
+print(f"::notice::doctor_form={form.groups() if form else None} selects={sel}")
