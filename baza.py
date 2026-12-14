@@ -1063,11 +1063,13 @@ def on_callback(u):
     me = bobur()
     if str(u.get("from_id")) == "me" and os.environ.get("GITHUB_ACTIONS"):      # manual test run from Actions
         u["from_id"] = me
+    print(f"::notice::cb me_known={bool(me)} from_is_me={str(u.get('from_id')) == str(me)} chat_is_me={str(u.get('chat')) == str(me)}")
     if not me or str(u.get("from_id")) != str(me):
         return
     _, key, i, act, opt = (u.get("data") or "").split("|")
     i, opt = int(i), int(opt)
     r = rload(key)
+    print(f"::notice::cb act={act} found={bool(r)} state={(r or {}).get('status')} item_state={((r or {}).get('items') or [{}])[min(i, len((r or {}).get('items') or [1]) - 1)].get('state') if r and r.get('items') else None}")
     if not r:
         to_bobur("Бу заявка топилмади (эскирган).")
         return
