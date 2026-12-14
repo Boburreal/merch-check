@@ -182,11 +182,28 @@ if MODE in ("daily", "update"):
     f1 = d1.replace(day=1)                                   # month-to-date files
 else:
     f1 = d1
+import re
 import vcache                            # cached month-to-date: finished months once, current month topped up daily
 if os.environ.get('NO_REGROUP'):            # tarixiy oylar: shu paytdagi roster bilan qayta guruhlamasdan, Sales loyihasi bo'yicha
     raw_tp, raw_mp = vcache.get('tp', f1, d2), vcache.get('mp', f1, d2)
 else:
     raw_tp, raw_mp = R.regroup(vcache.get('tp', f1, d2), vcache.get('mp', f1, d2), tp_people, mp_people)   # roster decides ТП / МП
+    # 14.12.2026: dekabrdan hamma vizit МП. ТП ro'yxatidagi odam МП hisobotida hududi bilan chiqishi uchun МП ro'yxatiga qo'shiladi
+    _miss = tp_people[~tp_people['key'].isin(set(mp_people['key']))]
+    if len(_miss):
+        mp_people = pd.concat([mp_people, _miss[[c for c in mp_people.columns if c in _miss.columns]]], ignore_index=True)
+    _te = R.TP_ENTRIES if R.TP_ENTRIES is not None else pd.DataFrame()
+    if MODE in ("daily", "update") and len(_te):
+        _day = pd.to_datetime(_te['Дата'], format='%d.%m.%Y', errors='coerce').dt.date == d2
+        _cnt = _te[_day]['Фарм. пред'].map(lambda n: re.sub(r'\s*\([^()]*\)\s*$', '', str(n)).strip()).value_counts()
+        if len(_cnt):
+            try:
+                send_text(f"⚠️ <b>ТП лойиҳасида визит киритилган — {d2:%d.%m.%Y}</b>\n"
+                          + "\n".join(f"• {n} — {c} та" for n, c in _cnt.items())
+                          + "\n\nҲаммаси <b>МП</b> визити сифатида ҳисобга олинди (декабрдан фақат МП).")
+            except Exception as e:
+                print(f"::warning::ТП notice not sent: {str(e)[:100]}")
+        print(f"::notice::ТП лойиҳасида {d2}: {int(_day.sum())} визит, {len(_cnt)} киши -> МП")
     # Sales'da лавозими "Медицинский" бўлган визитлар ТП ҳисоботидан ташланиб, ҳеч қаерга тушмай қоларди -> МП га
     _med = raw_tp['Фарм. пред'].fillna('').str.contains(r'\(\s*Медицин[^()]*\)\s*$', regex=True) if len(raw_tp) else pd.Series([], dtype=bool)
     if _med.any():

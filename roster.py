@@ -40,10 +40,31 @@ def load() -> dict:
     return parts
 
 
+ALL_MP_FROM = '2026-12-01'     # Bobur 14.12.2026: faqat МП
+TP_ENTRIES = None
+
+
 def regroup(raw_tp: pd.DataFrame, raw_mp: pd.DataFrame, tp_people: pd.DataFrame, mp_people: pd.DataFrame):
     """Visits are sorted by the roster, not by the Sales project they were entered in: people listed as МП go to the МП
     report, people listed as ТП to the ТП report (a ТП who became МП may still enter visits in the ТП project)."""
+    global TP_ENTRIES
     raw_tp, raw_mp = raw_tp.assign(src=1), raw_mp.assign(src=4)     # project the visit was entered in (audio pages need it)
+    # 14.12.2026 (Bobur): ТП to'xtadi - dekabrdan HAMMA vizit МП hisobotiga. ТП loyihasida kiritilganlari ham МП ga olinadi,
+    # ular TP_ENTRIES da qoladi (report.py Boburga xabar beradi).
+    if len(raw_tp) and 'Дата' in raw_tp:
+        dd = pd.to_datetime(raw_tp['Дата'], format='%d.%m.%Y', errors='coerce')
+        late = dd >= pd.Timestamp(ALL_MP_FROM)
+        TP_ENTRIES = raw_tp[late].copy()
+        raw_mp = pd.concat([raw_mp, raw_tp[late]], ignore_index=True)
+        raw_tp = raw_tp[~late].reset_index(drop=True)
+    else:
+        TP_ENTRIES = raw_tp.iloc[0:0].copy()
+    if len(raw_mp) and 'Дата' in raw_mp:
+        dm = pd.to_datetime(raw_mp['Дата'], format='%d.%m.%Y', errors='coerce')
+        keep_mp = raw_mp[dm >= pd.Timestamp(ALL_MP_FROM)]
+        raw_mp = raw_mp[dm < pd.Timestamp(ALL_MP_FROM)].reset_index(drop=True)
+    else:
+        keep_mp = raw_mp.iloc[0:0]
     mk, tk = set(mp_people['key']), set(tp_people['key'])
     kt = raw_tp['Фарм. пред'].map(key) if len(raw_tp) else pd.Series([], dtype=str)
     km = raw_mp['Фарм. пред'].map(key) if len(raw_mp) else pd.Series([], dtype=str)
@@ -51,7 +72,9 @@ def regroup(raw_tp: pd.DataFrame, raw_mp: pd.DataFrame, tp_people: pd.DataFrame,
     to_tp = km.isin(tk) & ~km.isin(mk)
     new_tp = pd.concat([raw_tp[~to_mp], raw_mp[to_tp]], ignore_index=True)
     new_mp = pd.concat([raw_mp[~to_tp], raw_tp[to_mp]], ignore_index=True)
-    print(f"::notice::regroup: {int(to_mp.sum())} visits ТП->МП, {int(to_tp.sum())} visits МП->ТП")
+    new_mp = pd.concat([new_mp, keep_mp], ignore_index=True)
+    print(f"::notice::regroup: {int(to_mp.sum())} visits ТП->МП, {int(to_tp.sum())} visits МП->ТП (gacha {ALL_MP_FROM}); "
+          f"{ALL_MP_FROM} dan hammasi МП, shundan ТП loyihasida kiritilgan: {len(TP_ENTRIES)}")
     return new_tp, new_mp
 
 
