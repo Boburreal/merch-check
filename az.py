@@ -2,7 +2,8 @@
 Every day: 6 ТП from different regions (not checked yet this month), 2 pharmacy visits each;
 Аптека, Длительность записи, Комментария (AI listened, in Bobur's wording) and Ссылка are filled.
 Newest day on top, same layout and styles as his file. The file lives encrypted in the store (az_file)."""
-import copy, datetime as dt, io, random, re, tempfile
+import copy, datetime as dt, io, random, re, tempfile, time
+import requests
 from zoneinfo import ZoneInfo
 import pandas as pd
 from openpyxl import load_workbook
@@ -233,10 +234,21 @@ def pick(day: dt.date, visits: pd.DataFrame, checked: set, last_seen: dict, seed
 
 
 def listen(s, rows):
-    from sales import switch_project
-    cur = None
+    cur_box = [None]
     for r in rows:
-        r['dur'], r['comment'] = None, ''
+        for attempt in range(3):              # 14.12.2026: new Sales site sometimes drops connections - retry
+            _listen_one(s, r, cur_box)
+            if not r.get('_net'):
+                break
+            time.sleep(10 * (attempt + 1))
+    return rows
+
+
+def _listen_one(s, r, cur_box):
+    from sales import switch_project
+    cur = cur_box[0]
+    r['dur'], r['comment'], r['_net'] = None, '', False
+    if True:
         try:
             first = r.get('src') or cur or 1
             url = None
@@ -247,7 +259,7 @@ def listen(s, rows):
                 if url:
                     break
             if not url:
-                r['comment'] = 'Запись йўқ'; continue
+                r['comment'] = 'Запись йўқ'; return
             ext = url.split('?')[0].rsplit('.', 1)[-1].lower()
             data = s.get(url, timeout=120).content
             with tempfile.NamedTemporaryFile(suffix='.' + ext) as f:
@@ -255,12 +267,21 @@ def listen(s, rows):
                 m = audio.measure(f.name)
             r['dur'] = m['dur']
             if m['dur'] < 5 or m['silence_pct'] >= 97 or (m['mean_db'] is not None and m['mean_db'] < -55):
-                r['comment'] = 'Маълумот йўқ (ёзувда овоз йўқ)'; continue
+                r['comment'] = 'Маълумот йўқ (ёзувда овоз йўқ)'; return
             r['comment'] = judge(audio.ai_two(data, audio.MIME.get(ext, 'audio/aac'), PROMPT))
+        except requests.exceptions.RequestException as e:
+            if 'salesask' in str(e) or 'asklepiygroup' in str(e):
+                print("::warning::az listen Sales: " + type(e).__name__)
+                r['_net'] = True
+                r['comment'] = 'Текширилмади (Sales жавоб бермади)'
+            else:
+                print("::warning::az listen " + str(e)[:120])
+                r['comment'] = r['comment'] or 'Текширилмади (ИИ лимити)'
         except Exception as e:
             print("::warning::az listen " + str(e)[:120])
             r['comment'] = r['comment'] or 'Текширилмади (ИИ лимити)'
-    return rows
+        finally:
+            cur_box[0] = cur
 
 
 def refill(ws, proj=1) -> int:
