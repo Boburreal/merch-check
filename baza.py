@@ -1,25 +1,36 @@
-"""Baza bot: managers in the "Sales ASKLEPIY" group ask to add pharmacy branches (name + INN + Filial N).
-The bot finds the main pharmacy by INN in Sales, checks who holds it, asks the requester when a working
-manager holds it, then adds the branches as INN-1, INN-2 ... attached to the requester.
+"""Baza bot (@Asklepiysales_bot): managers in the Sales group ask to add a pharmacy or a doctor (ОБРАЗЕЦ template).
 
-BAZA_LIVE != "1"  -> test mode: nothing is saved in Sales and nothing is written in the group;
-                     Bobur gets a private report of what would have been done.
-Runs on GitHub Actions (baza.yml), started by the Cloudflare Worker for each relevant group message."""
+Flow (Bobur 14.12.2026):
+  group message -> parse + check the template
+    ok   -> 👍 reaction on the message, Bobur gets a private plan with buttons [✅ Қўш] [❌ Рад эт]
+    bad  -> no reaction, Bobur gets the mistakes privately; when the manager edits the message the bot checks it
+            again, Bobur can also press [🔄 Тўғриланди] to re-check
+  ✅ -> Sales (apt.salesask.uz, Аптечные сети):
+    pharmacy: all companies with the INN are searched; none -> new; a matching branch -> the manager is attached;
+              no matching branch -> new branch INN-N; unclear -> Bobur picks from the closest ones (buttons)
+    doctor:   searched by Ф.И.О (Latin/Cyrillic, any word order); found -> manager attached; else new doctor
+              (specialty / work place matched to Sales lists; unclear work place -> Bobur picks)
+
+Test mode (BAZA_LIVE != "1" or data/baza_hold exists): nothing is written to Sales and nothing appears in the group
+(no reaction, no reply); Bobur still gets every private message and button, marked 🧪.
+Runs on GitHub Actions (baza.yml), started by the Cloudflare Worker for each relevant update."""
+import difflib
 import html as H
 import json, os, re, sys, time, traceback
 import pandas as pd
 import requests
 
 import store
-from sales import login, BASE
+import sales
 
 TOKEN = os.environ.get("BAZA_BOT_TOKEN", "")
 LIVE = os.environ.get("BAZA_LIVE") == "1" and not os.path.exists("data/baza_hold")
-# data/baza_hold (14.12.2026): Sales salesask.uz ga ko'chdi - yangi saytda qo'shish tekshirilguncha faqat sinov rejimi
-PROJ = {"ТП": 1, "МП": 4}
-PNAME = {1: "Торговые представители", 4: "Аптечные сети"}
+# data/baza_hold (14.12.2026): Sales salesask.uz ga ko'chdi - sinov tugaguncha faqat sinov rejimi
+PROJ = 4                      # 14.12.2026: ТП to'xtadi, faqat Аптечные сети (apt.salesask.uz)
+B = sales.host(PROJ)
+OK_EMOJI = "👍"
 INN_RE = re.compile(r"(?<!\d)(\d{9})(?!\d)")
-YES_NO = re.compile(r"\b(йўқ|йук|йок|yo'?q|yoq|нет|net|ishlamayman|ишламайман|керак эмас|kerak emas)\b", re.I)
+TEST = "" if LIVE else "🧪 "
 
 
 # ------------------------------------------------------------------ telegram
@@ -27,7 +38,7 @@ def tg(method, **data):
     try:
         r = requests.post(f"https://api.telegram.org/bot{TOKEN}/{method}", json=data, timeout=60).json()
         if not r.get("ok"):
-            print(f"::warning::tg {method}: {str(r)[:200]}")
+            print(f"::warning::tg {method}: {str(r.get('description'))[:200]}")
         return r
     except Exception as e:
         print(f"::warning::tg {method} failed: {e}")
@@ -39,62 +50,50 @@ def bobur():
     return int(d["chat_id"].iloc[0]) if len(d) else None
 
 
-def to_bobur(text):
-    print("::notice::" + re.sub(r"<[^>]+>", "", text).replace("\n", "%0A")[:3000])
+def to_bobur(text, buttons=None, edit_mid=None):
     c = bobur()
-    if c:
-        tg("sendMessage", chat_id=c, text=text, parse_mode="HTML", disable_web_page_preview=True)
+    if not c:
+        print("::warning::Bobur chat unknown (botga /start yozsin)")
+        return None
+    kw = dict(chat_id=c, text=text[:4000], parse_mode="HTML", disable_web_page_preview=True)
+    if buttons is not None:
+        kw["reply_markup"] = {"inline_keyboard": buttons}
+    if edit_mid:
+        r = tg("editMessageText", message_id=int(edit_mid), **kw)
+        if r.get("ok") or "not modified" in str(r.get("description", "")):
+            return int(edit_mid)
+    r = tg("sendMessage", **kw)
+    return (r.get("result") or {}).get("message_id")
+
+
+def react(chat, mid, on: bool):
+    if not LIVE:
+        return
+    tg("setMessageReaction", chat_id=chat, message_id=int(mid),
+       reaction=[{"type": "emoji", "emoji": OK_EMOJI}] if on else [])
 
 
 def esc(s):
     return H.escape(str(s or ""), quote=False)
 
 
-# ------------------------------------------------------------------ parsing the request
-def parse(text: str):
-    """[{'name', 'inn', 'n'}]: n = how many branches are asked for that INN (lines 'Filial 1', 'Filial 2' ...)."""
-    lines = [l.strip() for l in (text or "").splitlines()]
-    out = []
-    for i, l in enumerate(lines):
-        m = INN_RE.search(l)
-        if not m:
-            continue
-        name = re.sub(r"(?i)\b(inn|инн|stir|стир)\b[:\s]*", "", l).replace(m.group(1), "").strip(" :-–—,.")
-        if not name:
-            for j in range(i - 1, max(-1, i - 3), -1):
-                if lines[j] and not INN_RE.search(lines[j]) and not re.match(r"(?i)^(assalom|ассалом|salom|салом)", lines[j]):
-                    name = lines[j]; break
-        n, nums = 0, []
-        k0 = re.search(r"(?i)(\d{1,2})\s*(ta|та)?\s*(filial|филиал)", l.replace(m.group(1), ""))
-        if k0:
-            n += int(k0.group(1))
-            name = re.sub(r"(?i)\d{1,2}\s*(ta|та)?\s*(filial|филиал)\w*", "", name).strip(" :-–—,.")
-        for l2 in lines[i + 1:]:
-            if INN_RE.search(l2):
-                break
-            f = re.match(r"(?i)^\s*(filial|филиал|fil|фил)\w*\s*[№#-]?\s*(\d+)?", l2)
-            if f:
-                n += 1
-                if f.group(2):
-                    nums.append(int(f.group(2)))
-            else:
-                k = re.search(r"(?i)(\d+)\s*(ta|та)?\s*(filial|филиал)", l2)
-                if k:
-                    n += int(k.group(1))
-        out.append({"name": name, "inn": m.group(1), "n": max(n, len(nums), 1)})
-    return out
+def link(chat, mid):
+    c = str(chat)
+    return f"https://t.me/c/{c[4:]}/{mid}" if c.startswith("-100") else ""
 
 
-# ------------------------------------------------------------------ people
+# ------------------------------------------------------------------ text helpers
 LAT = [("sh", "ш"), ("ch", "ч"), ("yo", "ё"), ("yu", "ю"), ("ya", "я"), ("o'", "ў"), ("g'", "ғ"), ("ts", "ц"), ("kh", "х"),
-       ("a", "а"), ("b", "б"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"), ("h", "х"), ("i", "и"), ("j", "ж"),
+       ("a", "а"), ("b", "б"), ("c", "к"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"), ("h", "х"), ("i", "и"), ("j", "ж"),
        ("k", "к"), ("l", "л"), ("m", "м"), ("n", "н"), ("o", "о"), ("p", "п"), ("q", "қ"), ("r", "р"), ("s", "с"),
-       ("t", "т"), ("u", "у"), ("v", "в"), ("x", "х"), ("y", "й"), ("z", "з")]
-FOLD = str.maketrans({"ў": "у", "қ": "к", "ғ": "г", "ҳ": "х", "ё": "е", "й": "и", "ы": "и", "э": "е", "ъ": "", "ь": ""})
+       ("t", "т"), ("u", "у"), ("v", "в"), ("w", "в"), ("x", "х"), ("y", "й"), ("z", "з")]
+FOLD = str.maketrans({"ў": "у", "қ": "к", "ғ": "г", "ҳ": "х", "ё": "е", "й": "и", "ы": "и", "э": "е", "ъ": "", "ь": "",
+                      "'": "", "`": ""})
 
 
 def cyr(s: str) -> str:
-    s = str(s).lower().replace("`", "'").replace("’", "'").replace("ʻ", "'")
+    """Latin/Cyrillic -> one folded Cyrillic form, for comparing names."""
+    s = str(s or "").lower().replace("’", "'").replace("ʻ", "'").replace("‘", "'").replace("ʼ", "'")
     out, i = "", 0
     while i < len(s):
         for a, b in LAT:
@@ -106,113 +105,577 @@ def cyr(s: str) -> str:
 
 
 def _txt(v):
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(v or ""))).strip()
+    return re.sub(r"\s+", " ", H.unescape(re.sub(r"<[^>]+>", " ", str(v if v is not None else "")))).strip()
 
 
-def sales_users(s, fresh=False):
-    """All users of both projects (cached for 12 h: reading them switches the Sales project)."""
-    c = store.load("baza_users")
-    if len(c) and not fresh and time.time() - float(c["_t"].iloc[0]) < 12 * 3600:
-        c["active"] = c["active"] == "True"
-        return c.drop(columns="_t")
-    df = _sales_users(s)
-    store.save("baza_users", df.assign(_t=str(time.time())))
-    return df
+def _href_id(v, kind):
+    m = re.search(rf"/{kind}/(\d+)", str(v or ""))
+    return m.group(1) if m else ""
 
 
-def _sales_users(s):
-    """All users of both projects: id, name, active, category, group (ТП/МП), telegram id."""
-    import sales
+STOP = {"фарм", "фарма", "pharm", "пharm", "аптека", "апт", "аптек", "апетка", "ооо", "мчж", "чп", "хк", "хф", "ок", "ип",
+        "филиал", "фил", "филиали", "мед", "медикал", "плюс", "сервис", "трейд", "групп", "гроуп", "м", "and", "и", "№"}
+
+
+def toks(s):
+    t = re.findall(r"[a-zа-я]+|\d+", cyr(s))
+    words = [w for w in t if not w.isdigit() and w not in STOP and len(w) > 1]
+    nums = {w.lstrip("0") or "0" for w in t if w.isdigit() and len(w) < 6}
+    return words, nums
+
+
+def name_score(a, b):
+    """0..1: how much pharmacy name a looks like b. Branch numbers decide a lot ("Гранд 37" vs "Grand 37")."""
+    wa, na = toks(a)
+    wb, nb = toks(b)
+    if not wa and not wb:
+        base = 0.5
+    else:
+        sa, sb = " ".join(sorted(wa)), " ".join(sorted(wb))
+        seq = difflib.SequenceMatcher(None, sa, sb).ratio()
+        inter = sum(1 for w in wa if any(difflib.SequenceMatcher(None, w, x).ratio() >= 0.8 for x in wb))
+        jac = inter / max(len(set(wa) | set(wb)), 1)
+        base = max(seq, jac)
+    if na and nb:
+        base = min(1.0, base + 0.3) if (na & nb) else base * 0.35
+    elif na or nb:
+        base *= 0.75
+    return base
+
+
+def fio_words(s):
+    return [w for w in re.findall(r"[a-zа-я]+", cyr(s)) if len(w) >= 1]
+
+
+def fio_score(a, b):
+    """Doctor names: any order, endings/initials tolerated."""
+    wa, wb = fio_words(a), fio_words(b)
+    if not wa or not wb:
+        return 0.0
+    def sim(x, y):
+        if len(x) == 1 or len(y) == 1:
+            return 0.9 if x[0] == y[0] else 0.0
+        return difflib.SequenceMatcher(None, x, y).ratio()
+    used, tot = set(), 0.0
+    for x in wa[:3]:
+        best, bj = 0.0, None
+        for j, y in enumerate(wb[:3]):
+            if j in used:
+                continue
+            s = sim(x, y)
+            if s > best:
+                best, bj = s, j
+        if bj is not None and best >= 0.75:
+            used.add(bj); tot += best
+    n = min(len(wa[:3]), len(wb[:3]))
+    return tot / max(n, 2)
+
+
+# ------------------------------------------------------------------ Sales reading (DataTables, cached reference lists)
+_S = None
+
+
+def S():
+    global _S
+    if _S is None:
+        _S = sales.login()
+        sales.switch_project(_S, PROJ)
+    return _S
+
+
+def table(path, search="", start=0, length=250):
+    s = S()
+    page = s.get(B + path, timeout=60).text
+    tok = re.search(r"'X-CSRF-TOKEN':\s*'([^']+)'", page).group(1)
+    i = page.find("DataTable({")
+    cols = re.findall(r'data: "([^"]+)",\s*name: "[^"]*",\s*searchable: (true|false)', page[i:i + 12000])
+    data = {"draw": 1, "start": start, "length": length, "search[value]": search, "search[regex]": "false",
+            "order[0][column]": 2, "order[0][dir]": "asc"}
+    for k, (c, sr) in enumerate(cols):
+        data.update({f"columns[{k}][data]": c, f"columns[{k}][name]": c, f"columns[{k}][searchable]": sr,
+                     f"columns[{k}][orderable]": "true", f"columns[{k}][search][value]": "",
+                     f"columns[{k}][search][regex]": "false"})
+    return s.post(B + path, data=data, timeout=300, headers={"X-CSRF-TOKEN": tok, "X-Requested-With": "XMLHttpRequest",
+                                                             "Accept": "application/json"}).json()
+
+
+def table_all(path, search=""):
+    out, st = [], 0
+    while True:
+        j = table(path, search, st)
+        rows = j.get("data", [])
+        out += rows
+        st += len(rows)
+        if not rows or st >= int(j.get("recordsFiltered") or 0) or st > 20000:
+            return out
+
+
+def ref(name, path, ttl=24 * 3600):
+    """Reference list (regions, districts, specs, work places, categories, users) cached encrypted for a day."""
+    c = store.load_bytes("bz_ref_" + name)
+    if c:
+        d = json.loads(c)
+        if time.time() - d["t"] < ttl:
+            return d["rows"]
     rows = []
-    for p in (1, 4):
-        sales.switch_project(s, p)
-        u = s.get(BASE + "/lists/users", timeout=60)
-        tok = re.search(r"'X-CSRF-TOKEN':\s*'([^']+)'", u.text).group(1)
-        data = {"draw": 1, "start": 0, "length": 3000, "search[value]": "", "search[regex]": "false"}
-        for i in range(17):
-            data[f"columns[{i}][data]"] = i
-        j = s.post(BASE + "/lists/users", data=data, timeout=300, headers={
-            "X-CSRF-TOKEN": tok, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json"}).json()
-        for r in j.get("data", []):
-            rows.append({"id": str(r["id"]), "name": _txt(r.get("name")), "active": _txt(r.get("active")) == "Да",
-                         "category": _txt(r.get("category_id")), "role": _txt(r.get("roles")),
-                         "tg": _txt(r.get("telegram_user_id")), "project": p})
-    sales.restore(s)
-    df = pd.DataFrame(rows)
-    # one row per person; МП if the person is in the Аптечные сети project
-    df = df.sort_values("project", ascending=False).drop_duplicates("id")
-    return df
+    for r in table_all(path):
+        x = {k: _txt(v) for k, v in r.items() if k not in ("action", "bulk_action_checkbox")}
+        for k in ("region_id", "district_id"):
+            if k in r:
+                x[k + "_n"] = _href_id(r[k], "regions" if k == "region_id" else "districts")
+        rows.append(x)
+    store.save_bytes("bz_ref_" + name, json.dumps({"t": time.time(), "rows": rows}, ensure_ascii=False).encode())
+    return rows
 
 
-CAT_ID = {"Торг Пред": 559, "Рег.Роп": 565, "Медицинский представитель": 566, "Региональный менеджер": 567,
-          "Торг Пред Рус": 568, "Рег.Роп РУС": 572, "Фармацевтический представитель узб.": 575}
+def regions():
+    return ref("regions", "/lists/regions")
 
 
-def who(users: pd.DataFrame, frm: dict):
+def districts():
+    return ref("districts", "/lists/districts")
+
+
+def specs():
+    return ref("spec", "/lists/spec")
+
+
+def workplaces():
+    return ref("wp", "/lists/work_places")
+
+
+def categories():
+    return ref("cat", "/lists/categories")
+
+
+def users():
+    return ref("users", "/lists/users", ttl=6 * 3600)
+
+
+# ------------------------------------------------------------------ region / district
+REG_ALIAS = [  # (folded prefixes, region id in Sales)
+    (("г.ташкент", "г ташкент", "ташкент шахар", "тошкент шахар", "ташкент ш", "тошкент ш", "ташкент город", "город ташкент"), "5"),
+    (("таш обл", "ташкентская", "тошкент вил", "ташкент вил", "ташкент обл", "тошкент обл", "таш вил", "таш.обл", "тошкент в"), "15"),
+    (("андижан",), "6"), (("бухар", "бухор"), "7"), (("джизак", "жиззах", "жизак", "джиззах"), "8"),
+    (("кашкадар", "кашкадаре", "карши", "кашка"), "9"), (("навои", "навоий", "навоии"), "10"), (("наманган",), "11"),
+    (("самарканд",), "12"), (("сурхандар", "сурхондаре", "сурхон", "термез", "термиз"), "13"),
+    (("сырдар", "сирдар", "гулистан", "сирдаре"), "14"), (("коканд", "кукон"), "21"), (("ферган", "фаргона", "фергана"), "16"),
+    (("хорезм", "хоразм", "ургенч", "урганч"), "17"), (("каракалпак", "коракалпок", "нукус", "коракалпогистон"), "18"),
+    (("ташкент", "тошкент"), "5"),
+]
+
+
+def match_region(text):
+    t = cyr(text).strip(" .,:-")
+    if not t:
+        return None
+    for keys, rid in REG_ALIAS:
+        if any(t.startswith(k) or f" {k}" in f" {t}" for k in keys):
+            r = next((x for x in regions() if str(x["id"]) == rid), None)
+            return {"id": rid, "name": r["name"] if r else rid}
+    best = max(regions(), key=lambda x: difflib.SequenceMatcher(None, t, cyr(x["name"])).ratio(), default=None)
+    if best and difflib.SequenceMatcher(None, t, cyr(best["name"])).ratio() >= 0.75:
+        return {"id": str(best["id"]), "name": best["name"]}
+    return None
+
+
+def _dclean(s):
+    return re.sub(r"\b(тумани|туман|район|р-н|рн|шахри|шахар|ш|г|город|tumani|tuman|shahar|shahri)\b", " ", cyr(s)).replace(".", " ").strip()
+
+
+def match_district(text, region):
+    t = _dclean(text)
+    if not t:
+        return None
+    best, bs = None, 0.0
+    for d in districts():
+        s = difflib.SequenceMatcher(None, t, _dclean(d["name"])).ratio()
+        if region and d.get("region_id_n") == region["id"]:
+            s += 0.08
+        elif d.get("region_id_n"):
+            s -= 0.05
+        if s > bs:
+            best, bs = d, s
+    return {"id": str(best["id"]), "name": best["name"]} if best and bs >= 0.8 else None
+
+
+# ------------------------------------------------------------------ parsing the template
+LBL = {
+    "name": r"назв\w*(?:\s+апте\w*)?|аптека\s+ном\w*|apteka\s+nom\w*|nomi|номи|аптека|apteka|контрагент",
+    "inn": r"инн|inn|стир|stir",
+    "region": r"регион|вилоят\w*|viloyat\w*|область|region|вил\.?",
+    "district": r"район|туман\w*|tuman\w*|rayon|шахар|shahar",
+    "fio": r"ф\.?\s*и\.?\s*о\.?|фио|fio|f\.?\s*i\.?\s*o\.?|врач|vrach|доктор",
+    "spec": r"специал\w*|мутахассис\w*|mutaxassis\w*|spec\w*|мутахасис\w*",
+    "work": r"место\s+работ\w*|иш\s+жой\w*|ish\s+joy\w*|работа|ishxona|ишхона",
+    "phone": r"номер|телефон|тел|tel|phone|nomer",
+}
+LINE = re.compile(r"^\s*[-•*]?\s*(" + "|".join(f"(?P<{k}>{v})" for k, v in LBL.items()) + r")\s*[:\-–—=]*\s*(?P<val>.*)$", re.I)
+NOISE = re.compile(r"(?i)(образец|ассалом|assalom|салом|salom|илтимос|iltimos|кушиб|қўшиб|qo'?shib|рахмат|rahmat|@\w+|бу филиал|bu filial)")
+
+
+def parse(text):
+    """-> list of items: {'kind': 'apt'|'doc', fields...}. Several pharmacies/doctors in one message are split."""
+    lines = [l.strip() for l in (text or "").replace("\r", "").split("\n")]
+    rows = []                                    # (label | None, value)
+    for l in lines:
+        if not l:
+            rows.append(("", ""))
+            continue
+        m = LINE.match(l)
+        if m:
+            k = next(k for k in LBL if m.group(k))
+            val = m.group("val").strip()
+            if k == "name" and re.match(r"(?i)^(аптека|apteka)$", m.group(1)) and not val:
+                continue
+            rows.append((k, val))
+        elif INN_RE.search(l):
+            rows.append(("inn", l))
+        else:
+            rows.append((None, l))
+    kinds = {k for k, _ in rows if k}
+    is_doc = bool(kinds & {"fio", "spec", "work"})
+    if not is_doc and "inn" not in kinds and "name" not in kinds:
+        return []
+    starts = [i for i, (k, _) in enumerate(rows) if k == ("fio" if is_doc else "inn")]
+    if not starts:
+        starts = [next(i for i, (k, _) in enumerate(rows) if k)]
+    items = []
+    for n, st in enumerate(starts):
+        # block: from just after the previous block up to the next start
+        lo = (starts[n - 1] + 1) if n else 0
+        hi = starts[n + 1] if n + 1 < len(starts) else len(rows)
+        blk = rows[lo:hi]
+        rel = st - lo
+        it = {"kind": "doc" if is_doc else "apt"}
+        free_before = [v for k, v in blk[:rel] if k is None and v and not NOISE.search(v)]
+        free_after = []
+        for k, v in blk[rel + 1:]:
+            if k == "" and free_after:
+                break                              # an empty line ends the request (free text after it)
+            if k is None and v and not NOISE.search(v):
+                free_after.append(v)
+        for k, v in blk:
+            if k and k != "" and v and k not in it:
+                it[k] = v
+        if not is_doc:
+            m = INN_RE.search(it.get("inn", ""))
+            it["inn"] = m.group(1) if m else re.sub(r"\D", "", it.get("inn", ""))
+            if not it.get("name") and free_before:
+                it["name"] = free_before[-1]
+            free = [v for v in free_after if len(v.split()) <= 4]
+            if not it.get("region") and free:
+                it["region"] = free.pop(0)
+            if not it.get("district") and free:
+                it["district"] = free.pop(0)
+            if it.get("name"):
+                it["name"] = re.sub(r"(?i)\b(инн|inn)\b.*$", "", it["name"]).strip(" :-–—,.")
+        else:
+            free = [v for v in free_after if len(v.split()) <= 5]
+            for k in ("region", "district"):
+                if not it.get(k) and free:
+                    it[k] = free.pop(0)
+        items.append(it)
+    # the bare template itself (Bobur's ОБРАЗЕЦ) has no values -> nothing to do
+    return [it for it in items if any(it.get(k) for k in ("inn", "name", "fio"))]
+
+
+def check(it):
+    """-> (errors, warnings); fills region/district ids."""
+    err, warn = [], []
+    if it["kind"] == "apt":
+        if not it.get("name"):
+            err.append("Аптека номи ёзилмаган")
+        if not re.fullmatch(r"\d{9}", it.get("inn", "")):
+            err.append("ИНН 9 та рақам бўлиши керак" + (f" (ёзилгани: {esc(it.get('inn'))})" if it.get("inn") else ""))
+    else:
+        w = fio_words(it.get("fio", ""))
+        if len(w) < 2:
+            err.append("Ф.И.О тўлиқ эмас (камида фамилия ва исм)")
+        if not it.get("spec"):
+            err.append("Специальность ёзилмаган")
+        if not it.get("work"):
+            err.append("Место работы ёзилмаган")
+    if not it.get("region"):
+        err.append("Регион ёзилмаган")
+    else:
+        it["region_m"] = match_region(it["region"])
+        if not it["region_m"]:
+            err.append(f"Регион тушунарсиз: «{esc(it['region'])}»")
+    if not it.get("district"):
+        err.append("Район ёзилмаган")
+    else:
+        it["district_m"] = match_district(it["district"], it.get("region_m"))
+        if not it["district_m"]:
+            warn.append(f"Район «{esc(it['district'])}» базадан топилмади — районсиз қўшилади")
+    return err, warn
+
+
+# ------------------------------------------------------------------ requester
+def who(frm):
     """Sales user of the Telegram sender: saved link, Telegram id in Sales, or a unique name match."""
+    us = users()
     links = store.load("baza_links")
     if len(links):
         hit = links[links["tg"] == str(frm["id"])]
         if len(hit):
-            u = users[users["id"] == hit["user"].iloc[-1]]
-            if len(u):
-                return u.iloc[0], "saved"
-    u = users[users["tg"] == str(frm["id"])]
-    if len(u):
-        return u.iloc[0], "sales"
-    toks = [cyr(t) for t in re.split(r"[\s.]+", f"{frm.get('first', '')} {frm.get('last', '')}") if len(t) >= 2]
-    act = users[users["active"]]
-    words = act["name"].map(lambda n: [w for w in cyr(re.sub(r"\([^)]*\)", " ", n)).split() if len(w) >= 2])
-    if toks:
-        full = act[words.map(lambda ws: all(any(w.startswith(t) for w in ws) for t in toks))]
-        if len(full) == 1:
-            return full.iloc[0], "name"
-        first = act[words.map(lambda ws: any(w == toks[0] or (len(toks[0]) >= 4 and w.startswith(toks[0])) for w in ws))]
-        if len(first) == 1:
-            return first.iloc[0], "name"
-        if len(first) > 1 and len(toks) > 1:     # "Muslima M" -> surname starting with M among the Muslimas
-            ini = first[words[first.index].map(lambda ws: any(w.startswith(toks[1][:1]) for w in ws if w != toks[0]))]
-            if len(ini) == 1:
-                return ini.iloc[0], "name"
-    return None, "unknown"
+            u = next((x for x in us if str(x["id"]) == str(hit["user"].iloc[-1])), None)
+            if u:
+                return u
+    u = next((x for x in us if str(x.get("telegram_user_id", "")) == str(frm["id"])), None)
+    if u:
+        return u
+    act = [x for x in us if x.get("active", "Да") in ("Да", "1", "True", "")]
+    tk = [cyr(t) for t in re.split(r"[\s.]+", f"{frm.get('first', '')} {frm.get('last', '')}") if len(t) >= 2]
+    if not tk:
+        return None
+    words = lambda n: [w for w in cyr(re.sub(r"\([^)]*\)", " ", n)).split() if len(w) >= 2]
+    full = [x for x in act if all(any(w.startswith(t) for w in words(x["name"])) for t in tk)]
+    if len(full) == 1:
+        return full[0]
+    first = [x for x in act if any(w == tk[0] or (len(tk[0]) >= 4 and w.startswith(tk[0])) for w in words(x["name"]))]
+    if len(first) == 1:
+        return first[0]
+    return None
 
 
-def group_of(u) -> str:
-    return "МП" if int(u["project"]) == 4 else "ТП"
+def cat_id(u):
+    c = cyr(u.get("category_id", ""))
+    for x in categories():
+        if cyr(x["name"]) == c:
+            return str(x["id"])
+    return ""
 
 
-# ------------------------------------------------------------------ Sales "add company" wizard (Livewire)
+def uname(u):
+    return re.sub(r"\s*\([^)]*\)\s*$", "", u.get("name", "")).strip()
+
+
+# ------------------------------------------------------------------ planning
+def companies_by_inn(inn):
+    out = []
+    for r in table_all("/lists/companies", inn):
+        raw_inn = _txt(r.get("inn"))
+        if inn not in re.sub(r"\D", "", raw_inn):
+            continue
+        out.append({"id": str(r["id"]), "name": _txt(r.get("name")), "inn": raw_inn, "region": _txt(r.get("region_id")),
+                    "region_id": _href_id(r.get("region_id"), "regions"), "district": _txt(r.get("district_id")),
+                    "district_id": _href_id(r.get("district_id"), "districts"), "users": _txt(r.get("users"))})
+    return out
+
+
+def has_user(cand_users: str, u):
+    return bool(u) and cyr(uname(u)) and cyr(uname(u)) in cyr(cand_users)
+
+
+def plan_apt(it, req):
+    cands = companies_by_inn(it["inn"])
+    for c in cands:
+        s = name_score(it["name"], c["name"])
+        if it.get("region_m") and c["region_id"]:
+            s += 0.05 if c["region_id"] == it["region_m"]["id"] else -0.1
+        if it.get("district_m") and c["district_id"] and c["district_id"] == it["district_m"]["id"]:
+            s += 0.1
+        c["score"] = round(min(s, 1.0), 2)
+    cands.sort(key=lambda c: -c["score"])
+    p = {"cands": cands[:12], "n_all": len(cands)}
+    inns = {re.sub(r"\s+", "", c["inn"]).lower() for c in cands}
+    if not cands:
+        p["new_inn"] = it["inn"]
+    else:
+        k = 1
+        while f"{it['inn']}-{k}" in inns and k < 200:
+            k += 1
+        p["new_inn"] = f"{it['inn']}-{k}"
+    best = cands[0] if cands else None
+    second = cands[1]["score"] if len(cands) > 1 else 0.0
+    if not best:
+        p["action"] = "new"
+    elif best["score"] >= 0.85 and best["score"] - second >= 0.15:
+        p["action"], p["target"] = ("exists" if has_user(best["users"], req) else "attach"), best
+    elif best["score"] < 0.45:
+        p["action"] = "new"
+    else:
+        p["action"] = "ask"
+    return p
+
+
+def doctors_like(fio):
+    w = sorted(fio_words(fio), key=len, reverse=True)
+    seen, out = set(), []
+    for q in [x[:5] for x in w[:2] if len(x) >= 3]:
+        for r in table_all("/lists/doctors", q):
+            if str(r["id"]) in seen:
+                continue
+            seen.add(str(r["id"]))
+            out.append({"id": str(r["id"]), "name": _txt(r.get("name")), "region": _txt(r.get("region_id")),
+                        "region_id": _href_id(r.get("region_id"), "regions"), "district": _txt(r.get("district_id")),
+                        "work": _txt(r.get("work_places")), "spec": _txt(r.get("specs")), "users": _txt(r.get("users"))})
+    return out
+
+
+def best_list(text, rows, key="name", region=None, n=3):
+    t = cyr(text)
+    sc = []
+    for r in rows:
+        s = difflib.SequenceMatcher(None, t, cyr(r[key])).ratio()
+        a, b = set(re.findall(r"[а-я]{3,}|\d+", t)), set(re.findall(r"[а-я]{3,}|\d+", cyr(r[key])))
+        if a and b:
+            s = max(s, len(a & b) / len(a | b) + 0.1)
+        if region and r.get("region_id_n"):
+            s += 0.05 if r["region_id_n"] == region["id"] else -0.1
+        sc.append((round(min(s, 1.0), 2), r))
+    sc.sort(key=lambda x: -x[0])
+    return sc[:n]
+
+
+def plan_doc(it, req):
+    cands = doctors_like(it["fio"])
+    for c in cands:
+        s = fio_score(it["fio"], c["name"])
+        if s >= 0.7:
+            if it.get("region_m") and c["region_id"]:
+                s += 0.05 if c["region_id"] == it["region_m"]["id"] else -0.15
+            if it.get("work") and c["work"] and difflib.SequenceMatcher(None, cyr(it["work"]), cyr(c["work"])).ratio() > 0.6:
+                s += 0.1
+        c["score"] = round(min(s, 1.0), 2)
+    cands = sorted([c for c in cands if c["score"] >= 0.5], key=lambda c: -c["score"])
+    p = {"cands": cands[:8], "n_all": len(cands)}
+    sp = best_list(it.get("spec", ""), specs(), n=1)
+    p["spec"] = {"id": str(sp[0][1]["id"]), "name": sp[0][1]["name"]} if sp and sp[0][0] >= 0.75 else None
+    wps = best_list(it.get("work", ""), workplaces(), region=it.get("region_m"), n=3)
+    p["wp_opts"] = [{"id": str(r["id"]), "name": r["name"], "score": s} for s, r in wps]
+    p["wp"] = p["wp_opts"][0] if wps and wps[0][0] >= 0.85 and (len(wps) < 2 or wps[0][0] - wps[1][0] >= 0.1) else None
+    best = cands[0] if cands else None
+    second = cands[1]["score"] if len(cands) > 1 else 0.0
+    if best and best["score"] >= 0.9 and best["score"] - second >= 0.1:
+        p["action"], p["target"] = ("exists" if has_user(best["users"], req) else "attach"), best
+    elif not best or best["score"] < 0.7:
+        p["action"] = "new"
+    else:
+        p["action"] = "ask"
+    return p
+
+
+# ------------------------------------------------------------------ describing a plan + buttons
+def item_title(it):
+    if it["kind"] == "apt":
+        return f"🏥 <b>{esc(it.get('name'))}</b> — ИНН <code>{esc(it.get('inn'))}</code>"
+    return f"👨‍⚕️ <b>{esc(it.get('fio'))}</b> — {esc(it.get('spec'))}, {esc(it.get('work'))}"
+
+
+def place(it):
+    r = (it.get("region_m") or {}).get("name") or it.get("region") or "—"
+    d = (it.get("district_m") or {}).get("name") or it.get("district") or "—"
+    return f"{esc(r)}, {esc(d)}"
+
+
+def cand_line(c, kind):
+    if kind == "apt":
+        return f"«{esc(c['name'])}» ИНН {esc(c['inn'])}, {esc(c['region'] or '—')}/{esc(c['district'] or '—')}, ID {c['id']} — {esc(c['users'] or 'ҳеч ким')}"
+    return f"«{esc(c['name'])}», {esc(c['spec'] or '—')}, {esc(c['work'] or '—')}, {esc(c['region'] or '—')}, ID {c['id']} — {esc(c['users'] or 'ҳеч ким')}"
+
+
+def describe(it, p, req):
+    t = [item_title(it), f"   📍 {place(it)}" + (f"; тел {esc(it['phone'])}" if it.get("phone") else "")]
+    a = p.get("action")
+    kind = it["kind"]
+    if kind == "apt" and p.get("n_all"):
+        t.append(f"   Базада шу ИНН билан {p['n_all']} та аптека бор.")
+    if a == "new":
+        if kind == "apt":
+            t.append(f"   ➕ <b>Янги аптека</b> қўшилади: ИНН <code>{esc(p['new_inn'])}</code>, «{esc(it['name'])}», {esc(uname(req))} номига.")
+        else:
+            t.append(f"   ➕ <b>Янги врач</b> қўшилади, {esc(uname(req))} номига.")
+    elif a in ("attach", "exists"):
+        c = p.get("target") or {}
+        t.append(f"   🔎 Базада топилди: {cand_line(c, kind)}")
+        t.append("   ✔️ Бу менежер аллақачон бириктирилган — ҳеч нарса қилинмайди." if a == "exists"
+                 else f"   🔗 {esc(uname(req))} шу {'аптека' if kind == 'apt' else 'врач'}га <b>бириктирилади</b> (олдингилари қолади).")
+    elif a == "ask":
+        t.append("   ❓ Аниқ мос келадигани йўқ — танланг:")
+        for i, c in enumerate(p["cands"][:3], 1):
+            t.append(f"   {i}) {cand_line(c, kind)} (ўхшашлик {int(c['score'] * 100)}%)")
+    if kind == "doc" and a == "new":
+        t.append(f"   Специальность: {esc(p['spec']['name']) if p.get('spec') else '❗️ базадан топилмади — специальностсиз'}")
+        if p.get("wp"):
+            t.append(f"   Иш жойи: {esc(p['wp']['name'])} (ID {p['wp']['id']})")
+        elif p.get("wp_choice") == "none":
+            t.append("   Иш жойи: йўқ (иш жойисиз қўшилади)")
+        else:
+            t.append("   ❓ Иш жойи аниқ топилмади — танланг:")
+            for i, w in enumerate(p.get("wp_opts", []), 1):
+                t.append(f"   {i}) {esc(w['name'])} (ID {w['id']}, {int(w['score'] * 100)}%)")
+    return "\n".join(t)
+
+
+def need_choice(it, p):
+    if p.get("action") == "ask":
+        return "cand"
+    if it["kind"] == "doc" and p.get("action") == "new" and not p.get("wp") and p.get("wp_choice") != "none":
+        return "wp"
+    return None
+
+
+def buttons(key, i, it, p):
+    ch = need_choice(it, p)
+    rows = []
+    if ch == "cand":
+        rows.append([{"text": f"{k}) ID {c['id']}", "callback_data": f"z|{key}|{i}|c|{k - 1}"} for k, c in enumerate(p["cands"][:3], 1)])
+        rows.append([{"text": "➕ Янги қўш", "callback_data": f"z|{key}|{i}|n|0"}])
+    elif ch == "wp":
+        rows.append([{"text": f"{k}) ID {w['id']}", "callback_data": f"z|{key}|{i}|w|{k - 1}"} for k, w in enumerate(p.get("wp_opts", [])[:3], 1)])
+        rows.append([{"text": "Иш жойисиз", "callback_data": f"z|{key}|{i}|w|-1"}])
+    else:
+        rows.append([{"text": "✅ Қўш" if p.get("action") != "exists" else "✅ Менежерга «базада бор» де",
+                      "callback_data": f"z|{key}|{i}|y|0"}])
+    rows.append([{"text": "❌ Рад эт", "callback_data": f"z|{key}|{i}|x|0"}])
+    return rows
+
+
+# ------------------------------------------------------------------ request state (one encrypted file per message)
+def rkey(chat, mid):
+    return f"{abs(int(chat))}_{mid}"
+
+
+def rload(key):
+    b = store.load_bytes("bz_r_" + key)
+    return json.loads(b) if b else None
+
+
+def rsave(key, r):
+    r["updated"] = time.strftime("%Y-%m-%d %H:%M")
+    store.save_bytes("bz_r_" + key, json.dumps(r, ensure_ascii=False).encode())
+
+
+# ------------------------------------------------------------------ Sales writing (LIVE only)
 class Wizard:
+    """Sales "add company" Livewire component (custom.company): inn -> next -> create/found/network -> save."""
+
     def __init__(self, s):
         self.s = s
-        r = s.get(BASE + "/lists/companies/add_company", timeout=60)
+        r = s.get(B + "/lists/companies/add_company", timeout=60)
         self.csrf = re.search(r'data-csrf="([^"]+)"', r.text).group(1)
         self.upd = re.search(r'data-update-uri="([^"]+)"', r.text).group(1)
         self.snap = next(H.unescape(x) for x in re.findall(r'wire:snapshot="([^"]+)"', r.text)
-                         if '"step":"inn"' in H.unescape(x))
-        self.effects = {}
+                         if json.loads(H.unescape(x))["memo"].get("name") == "custom.company")
 
     def call(self, updates=None, method=None, params=None):
         body = {"_token": self.csrf, "components": [{"snapshot": self.snap, "updates": updates or {},
                                                       "calls": [{"path": "", "method": method, "params": params or []}] if method else []}]}
         x = self.s.post(self.upd, json=body, timeout=120, headers={
             "X-Livewire": "true", "Content-Type": "application/json", "X-CSRF-TOKEN": self.csrf,
-            "Referer": BASE + "/lists/companies/add_company"})
+            "Referer": B + "/lists/companies/add_company"})
         x.raise_for_status()
         c = x.json()["components"][0]
         self.snap, self.effects = c["snapshot"], c.get("effects", {})
         return json.loads(self.snap)
-
-    @property
-    def data(self):
-        return json.loads(self.snap)["data"]
 
     def errors(self):
         return json.loads(self.snap)["memo"].get("errors") or {}
 
 
 def unarr(v):
-    """Livewire keeps arrays as [value, {"s": "arr"}]."""
     if isinstance(v, list) and len(v) == 2 and isinstance(v[1], dict) and v[1].get("s") == "arr":
         return [unarr(x) for x in v[0]] if isinstance(v[0], list) else unarr(v[0])
     if isinstance(v, dict):
@@ -222,234 +685,269 @@ def unarr(v):
     return v
 
 
-def lookup(s, inn: str):
-    """('found', fields) | ('create', None) | (step, None)."""
-    w = Wizard(s)
-    d = w.call({"inn": inn}, "next")["data"]
-    f = unarr(d.get("fields"))
-    f = f[0] if isinstance(f, list) and f and isinstance(f[0], dict) else f
-    return d.get("step"), (f if d.get("step") == "found" else None), d
+def _errs(w):
+    e = w.errors()
+    return "; ".join(f"{k}: {' '.join(v) if isinstance(v, list) else v}" for k, v in e.items())
 
 
-def add(s, inn, name, region_id, project, user_id, category_id):
-    w = Wizard(s)
-    d = w.call({"inn": inn}, "next")["data"]
+def add_company(it, p, req):
+    w = Wizard(S())
+    d = w.call({"inn": p["new_inn"]}, "next")["data"]
     if d.get("step") != "create":
-        return False, f"INN {inn} бўш эмас ({d.get('step')})"
+        return False, f"ИНН {p['new_inn']} бўш эмас (Sales: {d.get('step')})"
     w.call({}, "addPharmUser")
-    upd = {"fields.is_active": True, "fields.name": name, "fields.projects": [str(project)],
-           "fields.users.0.user_id": str(user_id)}
-    if region_id:
-        upd["fields.region_id"] = str(region_id)
-    if category_id:
-        upd["fields.users.0.category_id"] = str(category_id)
+    upd = {"fields.is_active": True, "fields.name": it["name"], "fields.projects": [str(PROJ)],
+           "fields.users.0.user_id": str(req["id"])}
+    if it.get("region_m"):
+        upd["fields.region_id"] = it["region_m"]["id"]
+    if it.get("district_m"):
+        upd["fields.district_id"] = it["district_m"]["id"]
+    if cat_id(req):
+        upd["fields.users.0.category_id"] = cat_id(req)
     w.call(upd, "save")
-    err = w.errors()
-    if err:
-        return False, "; ".join(f"{k}: {' '.join(v) if isinstance(v, list) else v}" for k, v in err.items())
-    # verify
-    st, f, _ = lookup(s, inn)
-    return (st == "found"), ("" if st == "found" else f"сақлангандан кейин топилмади ({st})")
+    if _errs(w):
+        return False, _errs(w)
+    ok = any(c["inn"].replace(" ", "") == p["new_inn"] for c in companies_by_inn(it["inn"]))
+    return ok, "" if ok else "сақлангандан кейин базада кўринмади"
 
 
-# ------------------------------------------------------------------ the decision
-def plan(s, users, req, item):
-    """Everything the bot would do for one pharmacy of a request."""
-    inn, n = item["inn"], item["n"]
-    st, main, raw = lookup(s, inn)
-    p = {"inn": inn, "asked_name": item["name"], "n": n}
-    if st == "network":
-        p["status"] = "network"
-        p["dist"] = raw.get("distributerName")
-        p["network"] = [{"id": c.get("id"), "name": c.get("name"), "in_project": c.get("in_project")}
-                        for c in (unarr(raw.get("networkCompanies")) or []) if isinstance(c, dict)]
-        return p
-    if st != "found":
-        p["status"], p["step"] = "no_main", st
-        print(f"::warning::INN {inn}: step={st} data={json.dumps({k: v for k, v in raw.items() if k != 'fields'}, ensure_ascii=False)[:800]}")
-        return p
-    p["main_name"] = main.get("name") or item["name"]
-    p["region_id"] = main.get("region_id")
-    p["main_projects"] = [int(x) for x in (main.get("projects") or [])]
-    holders = []
-    for h in main.get("users") or []:
-        uid = str(h.get("user_id")) if isinstance(h, dict) else ""
-        u = users[users["id"] == uid]
-        holders.append({"id": uid, "name": u["name"].iloc[0] if len(u) else f"#{uid}",
-                        "active": bool(u["active"].iloc[0]) if len(u) else False,
-                        "group": group_of(u.iloc[0]) if len(u) else ""})
-    p["holders"] = holders
-    # ТП and МП may work the same pharmacy: ask only when a working manager of the SAME group holds it
-    others = [h for h in holders if h["active"] and h["id"] != str(req["id"]) and h["group"] == group_of(req)]
-    p["ask"] = [h["name"] for h in others]
-    # free INN suffixes
-    free, k, existing = [], 1, []
-    while len(free) < n and k < 30:
-        st2, f2, _ = lookup(s, f"{inn}-{k}")
-        if st2 == "create":
-            free.append(k)
-        elif st2 == "found":
-            existing.append({"inn": f"{inn}-{k}", "name": f2.get("name"),
-                             "users": [users[users["id"] == str(h.get("user_id"))]["name"].iloc[0]
-                                       if len(users[users["id"] == str(h.get("user_id"))]) else str(h.get("user_id"))
-                                       for h in (f2.get("users") or []) if isinstance(h, dict)]})
-        k += 1
-    p["existing"] = existing
-    grp = group_of(req)
-    proj = PROJ[grp]
-    suffix = ""
-    if p["main_projects"] and proj not in p["main_projects"]:
-        suffix = f" ({grp})"                 # main pharmacy lives only in the other category
-    base = (item["name"] or p["main_name"]).strip()
-    p["new"] = [{"inn": f"{inn}-{k}", "name": f"{base} filial {k}{suffix}"} for k in free]
-    p["project"], p["group"] = proj, grp
-    p["category_id"] = CAT_ID.get(req["category"])
-    p["status"] = "ask" if others else "add"
-    return p
+def attach_company(c, req):
+    w = Wizard(S())
+    d = w.call({"inn": c["inn"]}, "next")["data"]
+    if d.get("step") != "found":
+        return False, f"Sales формаси ИНН {c['inn']} бўйича аптекани очмади ({d.get('step')})"
+    f = unarr(d.get("fields")) or {}
+    n = len(f.get("users") or [])
+    w.call({}, "addPharmUser")
+    upd = {f"fields.users.{n}.user_id": str(req["id"])}
+    if cat_id(req):
+        upd[f"fields.users.{n}.category_id"] = cat_id(req)
+    w.call(upd, "save")
+    if _errs(w):
+        return False, _errs(w)
+    after = next((x for x in companies_by_inn(re.sub(r"\D", "", c["inn"])[:9]) if x["id"] == c["id"]), None)
+    ok = bool(after and has_user(after["users"], req))
+    return ok, "" if ok else "сақлангандан кейин менежер кўринмади"
 
 
-def describe(p):
-    if p["status"] == "network":
-        lst = "; ".join(f"{esc(c['name'])} (ID {c['id']})" for c in p["network"][:8])
-        return (f"🔗 ИНН <code>{p['inn']}</code> ({esc(p['asked_name'])}) — Sales бу ИННни «{esc(p['dist'])}» тармоғи деб кўрсатяпти, "
-                f"филиаллари бир ИНН билан бошқа лойиҳаларда бор: {lst}. Автомат қўшмадим — қўлда кўриб чиқинг.")
-    if p["status"] == "no_main":
-        return f"❗️ ИНН <code>{p['inn']}</code> ({esc(p['asked_name'])}) — базада бош аптека топилмади, қўшилмади."
-    h = ", ".join(f"{esc(x['name'])} ({x.get('group') or '?'}{'' if x['active'] else ', ишдан кетган'})" for x in p["holders"]) or "ҳеч ким"
-    t = [f"🏥 <b>{esc(p['main_name'])}</b> — ИНН <code>{p['inn']}</code>",
-         f"   Бош аптека: {PNAME.get(p['main_projects'][0], '') if len(p['main_projects']) == 1 else 'иккала база'}; бириктирилган: {h}"]
-    if p["existing"]:
-        t.append("   Олдин қўшилган филиаллар: " + "; ".join(f"{e['inn']} ({esc(', '.join(e['users']) or '—')})" for e in p["existing"]))
-    if p["status"] == "ask":
-        t.append(f"   ❓ Аввал сўралади: «{esc(', '.join(p['ask']))} базасида турибди»")
-    for nb in p["new"]:
-        t.append(f"   ➕ {nb['inn']} — «{esc(nb['name'])}», {PNAME[p['project']]}")
-    return "\n".join(t)
+def _form_values(page):
+    """All current values of a Sales add/edit form (inputs, selected options, pharm-user rows)."""
+    i = [m.start() for m in re.finditer(r"<form", page) if 'name="name"' in page[m.start():page.find("</form>", m.start())]][0]
+    f = page[i:page.find("</form>", i)]
+    vals = [("_token", re.search(r'name="_token" value="([^"]+)"', f).group(1))]
+    for n in ("name", "phone"):
+        m = re.search(rf'name="{n}"\s+value="([^"]*)"', f)
+        vals.append((n, H.unescape(m.group(1)) if m else ""))
+    for m in re.finditer(r'<select([^>]*)>(.*?)</select>', f, re.S):
+        nm = re.search(r'name="([^"]+)"', m.group(1))
+        if not nm or nm.group(1).startswith("users["):
+            continue
+        for v in re.findall(r'<option[^>]*value="([^"]*)"[^>]*selected', m.group(2)):
+            vals.append((nm.group(1), v))
+    tb = f[f.find("custom_table_tbody"):f.find("</tbody>", f.find("custom_table_tbody"))]
+    for tr in re.findall(r'<tr x-data="\{(.*?)\}">(.*?)</tr>', tb, re.S):
+        cid = re.search(r"category_id:\s*'([^']*)'", tr[0]); uid = re.search(r"user_id:\s*'([^']*)'", tr[0])
+        tid = re.search(r'name="users\[id\]\[\]" value="([^"]*)"', tr[1])
+        vals += [("users[id][]", tid.group(1) if tid else ""), ("users[category_id][]", cid.group(1) if cid else ""),
+                 ("users[user_id][]", uid.group(1) if uid else "")]
+    return vals
+
+
+def _post_form(url, vals):
+    r = S().post(url, data=vals, timeout=120, headers={"Referer": url}, allow_redirects=True)
+    bad = re.findall(r'class="[^"]*(?:invalid-feedback|alert-danger)[^"]*"[^>]*>\s*([^<]{3,200})', r.text)
+    return r.status_code < 400 and not bad, "; ".join(x.strip() for x in bad)[:300]
+
+
+def add_doctor(it, p, req):
+    url = B + "/lists/doctors/add"
+    vals = [(k, v) for k, v in _form_values(S().get(url, timeout=60).text) if k == "_token"]
+    vals += [("name", it["fio"].strip()), ("phone", it.get("phone", ""))]
+    if it.get("region_m"):
+        vals.append(("region_id", it["region_m"]["id"]))
+    if it.get("district_m"):
+        vals.append(("district_id", it["district_m"]["id"]))
+    if p.get("spec"):
+        vals.append(("specs[]", p["spec"]["id"]))
+    if p.get("wp"):
+        vals.append(("work_places[]", p["wp"]["id"]))
+    vals += [("users[id][]", ""), ("users[category_id][]", cat_id(req)), ("users[user_id][]", str(req["id"]))]
+    ok, why = _post_form(url, vals)
+    if not ok:
+        return False, why or "Sales қабул қилмади"
+    hit = [c for c in doctors_like(it["fio"]) if fio_score(it["fio"], c["name"]) >= 0.95 and has_user(c["users"], req)]
+    return bool(hit), "" if hit else "сақлангандан кейин базада кўринмади"
+
+
+def attach_doctor(c, req):
+    url = f"{B}/lists/doctors/{c['id']}/edit"
+    vals = _form_values(S().get(url, timeout=60).text)
+    vals += [("users[id][]", ""), ("users[category_id][]", cat_id(req)), ("users[user_id][]", str(req["id"]))]
+    ok, why = _post_form(url, vals)
+    if not ok:
+        return False, why or "Sales қабул қилмади"
+    after = next((x for x in doctors_like(c["name"]) if x["id"] == c["id"]), None)
+    ok = bool(after and has_user(after["users"], req))
+    return ok, "" if ok else "сақлангандан кейин менежер кўринмади"
+
+
+def execute(it, p, req):
+    a, kind = p["action"], it["kind"]
+    if a == "exists":
+        return True, "базада бор, менежер бириктирилган"
+    if not LIVE:
+        return True, "🧪 синов — Sales'га ёзилмади"
+    if kind == "apt":
+        return add_company(it, p, req) if a == "new" else attach_company(p["target"], req)
+    return add_doctor(it, p, req) if a == "new" else attach_doctor(p["target"], req)
 
 
 # ------------------------------------------------------------------ handlers
-def pending_load():
-    return store.load("baza_pending")
-
-
-def pending_save(df):
-    store.save("baza_pending", df)
-
-
-def execute(s, users, req, plans, chat, reply_to):
-    done, bad = [], []
-    for p in plans:
-        if p["status"] in ("no_main", "network"):
-            continue
-        for nb in p["new"]:
-            ok, why = add(s, nb["inn"], nb["name"], p["region_id"], p["project"], req["id"], p["category_id"])
-            (done if ok else bad).append(f"{nb['inn']} {nb['name']}" + ("" if ok else f" — {why}"))
-            print(f"action=add {nb['inn']} ok={ok} {why}")
-    if done:
-        tg("sendMessage", chat_id=chat, text="+", reply_to_message_id=reply_to)
-    to_bobur(f"✅ <b>{esc(req['name'])}</b> заявкаси бажарилди:\n" + "\n".join("➕ " + esc(x) for x in done)
-             + ("\n\n❗️ Қўшилмади:\n" + "\n".join(esc(x) for x in bad) if bad else ""))
-
-
-def on_request(u):
-    items = parse(u.get("text", ""))
+def review(u, r):
+    """(Re)check the request text; plan, react, tell Bobur. r = stored state or None."""
+    key = rkey(u["chat"], u["mid"])
+    text = u.get("text", "")
+    items = parse(text)
     if not items:
+        if r:                                   # edited into something that is not a request any more
+            react(u["chat"], u["mid"], False)
         return
-    s = login()
-    users = sales_users(s)
     frm = {"id": u.get("from_id"), "first": u.get("first", ""), "last": u.get("last", "")}
-    req, how = who(users, frm)
+    r = r or {"chat": u["chat"], "mid": u["mid"], "from": frm, "dm": {}}
+    r["text"] = text
+    req = who(frm)
+    head = f"{TEST}📥 <b>{esc(frm['first'])} {esc(frm['last'])}</b>" + (f" ({esc(uname(req))})" if req else "")
+    lk = link(u["chat"], u["mid"])
+    quote = f"\n<blockquote>{esc(text[:700])}</blockquote>" + (f"\n<a href=\"{lk}\">гуруҳдаги хабар</a>" if lk else "")
+    errs_all, out = [], []
+    for it in items:
+        e, w = check(it)
+        it["errors"], it["warn"] = e, w
+        errs_all += e
     if req is None:
-        to_bobur(f"❓ Заявка ёзган одамни Sales'дан топа олмадим: <b>{esc(frm['first'])} {esc(frm['last'])}</b> "
-                 f"(tg {frm['id']}).\n\n{esc(u.get('text', ''))[:800]}\n\nКимлигини ёзиб юборинг: <code>/link {frm['id']} Фамилия Исм</code>")
+        errs_all.append("Ёзган одам Sales'дан топилмади")
+    if errs_all:
+        react(u["chat"], u["mid"], False)
+        r["status"], r["items"] = "bad", items
+        msg = (f"{head} — <b>заявка нотўғри</b>, реакция қолдирилмади:\n"
+               + "\n".join(f"❌ {x}" for x in dict.fromkeys(errs_all))
+               + (f"\n\nКимлигини боғлаш: <code>/link {frm['id']} Фамилия Исм</code>" if req is None else "")
+               + "\n\nМенежер хабарни тўғрилаб (редактировать) қўйса, ўзим қайта текшираман." + quote)
+        mid = to_bobur(msg, [[{"text": "🔄 Тўғриланди — қайта текшир", "callback_data": f"z|{key}|0|r|0"}]],
+                       edit_mid=r.get("dm", {}).get("bad"))
+        r.setdefault("dm", {})["bad"] = mid
+        rsave(key, r)
         return
-    plans = [plan(s, users, req, it) for it in items]
-    mode = "🧪 СИНОВ (Sales'га ёзилмади)" if not LIVE else "📥 Заявка"
-    head = (f"{mode}: <b>{esc(req['name'])}</b> "
-            f"({group_of(req)}, {esc(req['category'])}){'' if how != 'name' else ' — исми бўйича топилди'}")
-    body = "\n\n".join(describe(p) for p in plans)
-    ask = [p for p in plans if p["status"] == "ask"]
-    if not LIVE:
-        to_bobur(head + "\n\n" + body)
-        return
-    if ask:
-        names = sorted({n for p in ask for n in p["ask"]})
-        q = ("Ассалому алайкум! " + "; ".join(f"{p['main_name']} ({p['inn']})" for p in ask) +
-             f" — {', '.join(names)} базасида турибди. Сиз шу аптекада ишлайсизми? Жавобни шу хабарга reply қилиб ёзинг.")
-        r = tg("sendMessage", chat_id=u["chat"], text=q, reply_to_message_id=u["mid"])
-        mid = (r.get("result") or {}).get("message_id")
-        pend = pending_load()
-        row = pd.DataFrame([{"bot_mid": str(mid), "chat": str(u["chat"]), "req_mid": str(u["mid"]), "from_id": str(frm["id"]),
-                             "user": str(req["id"]), "plans": json.dumps(plans, ensure_ascii=False), "when": time.strftime("%Y-%m-%d %H:%M")}])
-        pending_save(pd.concat([pend, row], ignore_index=True) if len(pend) else row)
-        to_bobur(head + "\n\n" + body + "\n\n⏳ Менежердан жавоб кутилмоқда.")
-        ready = [p for p in plans if p["status"] == "add"]
-        if ready:
-            execute(s, users, req, ready, u["chat"], u["mid"])
-        return
-    to_bobur(head + "\n\n" + body)
-    execute(s, users, req, plans, u["chat"], u["mid"])
+    react(u["chat"], u["mid"], True)
+    r["status"], r["items"], r["req"] = "ok", items, req
+    if r.get("dm", {}).get("bad"):
+        to_bobur(f"{head} — ✅ тўғриланди.", [], edit_mid=r["dm"].pop("bad"))
+    for i, it in enumerate(items):
+        p = plan_apt(it, req) if it["kind"] == "apt" else plan_doc(it, req)
+        it["plan"], it["state"] = p, "wait"
+        txt = (f"{head} — {'аптека' if it['kind'] == 'apt' else 'врач'}" + (f" ({i + 1}/{len(items)})" if len(items) > 1 else "")
+               + f"\n{describe(it, p, req)}" + "".join(f"\n⚠️ {x}" for x in it["warn"]) + quote)
+        it["dm"] = to_bobur(txt, buttons(key, i, it, p), edit_mid=r.get("dm", {}).get(str(i)))
+        r.setdefault("dm", {})[str(i)] = it["dm"]
+    rsave(key, r)
 
 
-def on_reply(u):
-    pend = pending_load()
-    if not len(pend):
+def on_message(u, edited=False):
+    key = rkey(u["chat"], u["mid"])
+    r = rload(key)
+    if r and r.get("status") == "done":
+        return                                       # already added - later edits are ignored
+    if r and edited and r.get("text") == u.get("text"):
         return
-    hit = pend[(pend["bot_mid"] == str(u.get("reply_mid"))) & (pend["from_id"] == str(u.get("from_id")))]
-    if not len(hit):
+    review(u, r)
+
+
+def on_callback(u):
+    me = bobur()
+    if not me or str(u.get("from_id")) != str(me):
         return
-    row = hit.iloc[-1]
-    pending_save(pend[pend["bot_mid"] != row["bot_mid"]])
-    plans = [p for p in json.loads(row["plans"]) if p["status"] == "ask"]
-    s = login()
-    users = sales_users(s)
-    req = users[users["id"] == row["user"]].iloc[0]
-    if YES_NO.search(u.get("text", "")):
-        to_bobur(f"❌ <b>{esc(req['name'])}</b> «{esc(u.get('text', ''))[:200]}» деб жавоб берди — филиаллар қўшилмади.")
+    _, key, i, act, opt = (u.get("data") or "").split("|")
+    i, opt = int(i), int(opt)
+    r = rload(key)
+    if not r:
+        to_bobur("Бу заявка топилмади (эскирган).")
         return
-    to_bobur(f"💬 <b>{esc(req['name'])}</b> жавоби: «{esc(u.get('text', ''))[:300]}»")
-    # INN suffixes may have been taken meanwhile - re-plan
-    plans = [plan(s, users, req, {"inn": p["inn"], "name": p["asked_name"], "n": p["n"]}) for p in plans]
-    for p in plans:
-        if p["status"] == "ask":
-            p["status"] = "add"
-    execute(s, users, req, plans, int(row["chat"]), int(row["req_mid"]))
+    if act == "r":
+        review({"chat": r["chat"], "mid": r["mid"], "text": r.get("text", ""), "from_id": r["from"]["id"],
+                "first": r["from"].get("first", ""), "last": r["from"].get("last", "")}, r)
+        return
+    it = r["items"][i]
+    p, req = it["plan"], r["req"]
+    head = f"{TEST}<b>{esc(r['from'].get('first', ''))} {esc(r['from'].get('last', ''))}</b> ({esc(uname(req))})"
+    if it.get("state") in ("done", "rejected"):
+        return
+    if act == "x":
+        it["state"] = "rejected"
+        to_bobur(f"{head}\n{item_title(it)}\n❌ Рад этилди.", [], edit_mid=it.get("dm"))
+    elif act == "c":
+        p["target"] = p["cands"][opt]
+        p["action"] = "exists" if has_user(p["target"]["users"], req) else "attach"
+    elif act == "n":
+        p["action"] = "new"
+    elif act == "w":
+        if opt < 0:
+            p["wp"], p["wp_choice"] = None, "none"
+        else:
+            p["wp"] = p["wp_opts"][opt]
+    if act in ("c", "n", "w"):
+        to_bobur(f"{head}\n{describe(it, p, req)}", buttons(key, i, it, p), edit_mid=it.get("dm"))
+    if act == "y" or (act in ("c", "n", "w") and p.get("action") == "exists"):
+        if need_choice(it, p):
+            return
+        ok, why = execute(it, p, req)
+        it["state"] = "done" if ok else "failed"
+        res = ("✅ " + ("Бажарилди" if LIVE else "Шуни қилган бўлардим") if ok else "❗️ Бажарилмади") + (f": {esc(why)}" if why else "")
+        to_bobur(f"{head}\n{describe(it, p, req)}\n\n{res}", [] if ok else buttons(key, i, it, p), edit_mid=it.get("dm"))
+        if ok and LIVE:
+            word = {"new": "✅ Базага қўшилди", "attach": "✅ Сизга бириктирилди", "exists": "✅ Базада бор, сизга бириктирилган"}[p["action"]]
+            tg("sendMessage", chat_id=r["chat"], text=word, reply_to_message_id=int(r["mid"]))
+    if all(x.get("state") in ("done", "rejected") for x in r["items"]):
+        r["status"] = "done"
+    rsave(key, r)
 
 
 def on_private(u):
     t = (u.get("text") or "").strip()
     me = bobur()
-    if me and str(u.get("chat")) != str(me):
-        tg("sendMessage", chat_id=u["chat"], text="Бу бот «Sales ASKLEPIY» гуруҳидаги заявкалар учун.")
+    if me is None and t.startswith("/start"):
+        store.save("chat", pd.DataFrame([{"chat_id": str(u["chat"])}]))
+        me = u["chat"]
+    if not me or str(u.get("chat")) != str(me):
+        tg("sendMessage", chat_id=u["chat"], text="Бу бот Sales гуруҳидаги заявкалар учун.")
         return
     m = re.match(r"^/link\s+(\d+)\s+(.+)$", t)
     if m:
-        s = login()
-        users = sales_users(s)
-        toks = [cyr(x) for x in m.group(2).split()]
-        hit = users[users["name"].map(lambda n: all(any(w.startswith(x) for w in cyr(n).split()) for x in toks))]
+        tk = [cyr(x) for x in m.group(2).split()]
+        hit = [x for x in users() if all(any(w.startswith(q) for w in cyr(x["name"]).split()) for q in tk)]
         if len(hit) != 1:
             tg("sendMessage", chat_id=u["chat"], text=f"Топилди: {len(hit)} та. Фамилия ва исмни аниқроқ ёзинг.")
             return
         links = store.load("baza_links")
-        row = pd.DataFrame([{"tg": m.group(1), "user": hit["id"].iloc[0]}])
+        row = pd.DataFrame([{"tg": m.group(1), "user": str(hit[0]["id"])}])
         store.save("baza_links", pd.concat([links, row], ignore_index=True) if len(links) else row)
-        tg("sendMessage", chat_id=u["chat"], text=f"✅ tg {m.group(1)} = {hit['name'].iloc[0]}")
+        tg("sendMessage", chat_id=u["chat"], text=f"✅ tg {m.group(1)} = {hit[0]['name']}")
         return
     tg("sendMessage", chat_id=u["chat"], parse_mode="HTML",
        text="Бот ишлаяпти. " + ("<b>Ишчи режим</b>: заявкалар Sales'га қўшилади." if LIVE else
-                                "<b>Синов режими</b>: Sales'га ҳеч нарса ёзилмайди, натижани сизга юбораман."))
+                                "<b>Синов режими</b>: Sales'га ва гуруҳга ҳеч нарса ёзилмайди, ҳаммасини сизга кўрсатаман."))
 
 
 def main():
     u = json.loads(os.environ["UPDATE"])
-    print(f"::notice::kind={u.get('kind')} live={LIVE}")
-    if u.get("kind") == "private":
+    k = u.get("kind")
+    print(f"::notice::kind={k} live={LIVE}")
+    if k == "private":
         on_private(u)
-    elif u.get("kind") == "reply":
-        on_reply(u)
-    elif u.get("kind") == "request":
-        on_request(u)
+    elif k == "cb":
+        on_callback(u)
+    elif k in ("request", "edit"):
+        on_message(u, edited=(k == "edit"))
+    # "reply" (old flow: answers to the bot) is not used any more
 
 
 if __name__ == "__main__":

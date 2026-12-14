@@ -48,19 +48,30 @@ async function bazaSecret(env) {
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 40);
 }
 
-// group message -> what baza.py should do with it (null = not ours, nothing is started)
+// Baza bot update -> what baza.py should do with it (null = not ours, nothing is started)
+// 14.12.2026: + edited messages (manager fixed the request) and Bobur's buttons (callback_query)
 function bazaSlim(env, u) {
-  const m = u.message;
+  if (u.callback_query) {
+    const q = u.callback_query;
+    if (!q.message || !String(q.data || "").startsWith("z|")) return null;
+    return { kind: "cb", chat: q.message.chat.id, mid: q.message.message_id, from_id: q.from.id, data: q.data };
+  }
+  const edited = !!u.edited_message;
+  const m = u.message || u.edited_message;
   if (!m || !m.from || m.from.is_bot) return null;
   const text = (m.text || m.caption || "").slice(0, 3000);
   const base = { chat: m.chat.id, mid: m.message_id, from_id: m.from.id, first: m.from.first_name || "",
                  last: m.from.last_name || "", text };
-  if (m.chat.type === "private") return { kind: "private", ...base };
-  const botId = String(env.BAZA_BOT_TOKEN || "").split(":")[0];
-  const r = m.reply_to_message;
-  if (r && r.from && String(r.from.id) === botId) return { kind: "reply", reply_mid: r.message_id, ...base };
-  if (/(^|\D)\d{9}(\D|$)/.test(text) && /(inn|инн|stir|стир|filial|филиал|фил|fil)/i.test(text)) return { kind: "request", ...base };
+  if (m.chat.type === "private") return edited ? null : { kind: "private", ...base };
+  if (/(^|\D)\d{9}(\D|$)/.test(text) ||
+      /(инн|inn|стир|stir|ф\.?\s*и\.?\s*о|фио|fio|врач|специал|место\s+работ|название|образец)/i.test(text))
+    return { kind: edited ? "edit" : "request", ...base };
   return null;
+}
+
+async function bazaCall(env, method, body) {
+  return fetch(`https://api.telegram.org/bot${env.BAZA_BOT_TOKEN}/${method}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 function slim(u) {
@@ -151,7 +162,7 @@ export default {
       if (env.BAZA_BOT_TOKEN) {
         const b = await fetch(`https://api.telegram.org/bot${env.BAZA_BOT_TOKEN}/setWebhook`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: `${url.origin}/baza`, secret_token: await bazaSecret(env), allowed_updates: ["message"] }),
+          body: JSON.stringify({ url: `${url.origin}/baza`, secret_token: await bazaSecret(env), allowed_updates: ["message", "edited_message", "callback_query"] }),
         }).then((r) => r.json());
         baza = b.ok ? "OK ✅" : "XATO ❌ " + b.description;
       }
@@ -169,7 +180,9 @@ export default {
     }
     if (url.pathname === "/baza" && req_.method === "POST" && env.BAZA_BOT_TOKEN) {
       if (req_.headers.get("X-Telegram-Bot-Api-Secret-Token") !== (await bazaSecret(env))) return new Response("forbidden", { status: 403 });
-      const s = bazaSlim(env, await req_.json());
+      const bu = await req_.json();
+      if (bu.callback_query) ctx.waitUntil(bazaCall(env, "answerCallbackQuery", { callback_query_id: bu.callback_query.id, text: "⏳" }));
+      const s = bazaSlim(env, bu);
       if (s) ctx.waitUntil(dispatch(env, "baza.yml", { update: JSON.stringify(s) }));
       return new Response("ok");
     }
