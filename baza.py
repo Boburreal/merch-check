@@ -291,12 +291,12 @@ def match_district(text, region):
     for d in districts():
         s = difflib.SequenceMatcher(None, t, _dclean(d["name"])).ratio()
         if region and d.get("region_id_n") == region["id"]:
-            s += 0.08
+            s += 0.12                       # same region: "Учкоргон" ~ "Учкурган"
         elif d.get("region_id_n"):
             s -= 0.05
         if s > bs:
             best, bs = d, s
-    return {"id": str(best["id"]), "name": best["name"]} if best and bs >= 0.8 else None
+    return {"id": str(best["id"]), "name": best["name"]} if best and bs >= 0.82 else None
 
 
 # ------------------------------------------------------------------ parsing the template
