@@ -1120,6 +1120,21 @@ def on_callback(u):
         if need_choice(it, p):
             to_bobur(f"{head}\n{describe(it, p, req)}", buttons(key, i, it, p), edit_mid=it.get("dm"))
             return
+        if it["kind"] in ("apt", "doc") and p.get("action") in ("new", "attach"):
+            # the base may have changed since the plan was made (e.g. two requests with the same INN) - plan again
+            fresh = plan_apt(it, req) if it["kind"] == "apt" else plan_doc(it, req)
+            same = (fresh.get("action") == p.get("action") and fresh.get("new_inn") == p.get("new_inn")
+                    and (fresh.get("target") or {}).get("id") == (p.get("target") or {}).get("id"))
+            if not same and not (it["kind"] == "doc" and p.get("action") == "new" and fresh.get("action") == "new"):
+                for k in ("wp", "wp_choice", "spec"):
+                    if k in p:
+                        fresh[k] = p[k]
+                it["plan"] = p = fresh
+                print(f"::notice::replanned action={p.get('action')}")
+                to_bobur(f"{head}\n{describe(it, p, req)}\n\n🔄 Базада ўзгариш бор — режа янгиланди, қайта тасдиқланг.",
+                         buttons(key, i, it, p), edit_mid=it.get("dm"))
+                rsave(key, r)
+                return
         ok, why = execute(it, p, req)
         print(f"::notice::execute action={p.get('action')} ok={ok} live={LIVE}")
         it["state"] = "done" if ok else "failed"
