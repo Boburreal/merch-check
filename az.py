@@ -472,7 +472,7 @@ def run(days, send=True, grp='tp'):
         print(f"::notice::az {grp}: nothing new"); return
     regions = {}
     if plan or want_extra:
-        all_days = [d for d, _, _ in plan]
+        all_days = [d for d, _, _ in plan] or [today_]     # only extra rows for today (plan already met)
         d1_ = min(all_days).replace(day=1)
         try:
             parts = R.load(); regions = dict(zip(parts['mp']['key'], parts['mp']['region']))
