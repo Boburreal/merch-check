@@ -1,4 +1,4 @@
-name: Diag baza bot webhook (read-only)
+name: Diag Sales discovery (read-only)
 on: workflow_dispatch
 permissions:
   contents: read
@@ -9,7 +9,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install requests
+      - run: pip install -r requirements-bot.txt
       - run: python diag_tg.py
         env:
-          BAZA_BOT_TOKEN: ${{ secrets.BAZA_BOT_TOKEN }}
+          SALES_LOGIN: ${{ secrets.SALES_LOGIN }}
+          SALES_PASSWORD: ${{ secrets.SALES_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
