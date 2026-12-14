@@ -969,7 +969,7 @@ def on_photo(u):
     key = rkey(u["chat"], u["mid"])
     if rload(key):
         return
-    shot = read_shot(u["photo"])
+    shot = u["shot"] if u.get("shot") and os.environ.get("GITHUB_ACTIONS") else read_shot(u["photo"])   # "shot": manual test
     print(f"::notice::shot crm={shot.get('crm')} far={shot.get('far')} has_name={bool(shot.get('pharmacy'))}")
     if not shot.get("crm") or not shot.get("pharmacy"):
         if u.get("private"):
