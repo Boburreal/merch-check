@@ -448,6 +448,8 @@ def cat_id(u):
 
 
 def uname(u):
+    if not u:
+        return ""
     return re.sub(r"\s*\([^)]*\)\s*$", "", u.get("name", "")).strip()
 
 
@@ -559,6 +561,8 @@ def plan_doc(it, req):
 
 # ------------------------------------------------------------------ describing a plan + buttons
 def item_title(it):
+    if it["kind"] == "loc":
+        return f"🏥 Скриншотда: <b>{esc(it.get('name'))}</b>" + (f", {esc(it['address'])}" if it.get("address") else "")
     if it["kind"] == "apt":
         return f"🏥 <b>{esc(it.get('name'))}</b> — ИНН <code>{esc(it.get('inn'))}</code>"
     return f"👨‍⚕️ <b>{esc(it.get('fio'))}</b> — {esc(it.get('spec'))}, {esc(it.get('work'))}"
@@ -571,12 +575,35 @@ def place(it):
 
 
 def cand_line(c, kind):
+    if kind == "loc":
+        lc = (f"<a href=\"https://yandex.uz/maps/?pt={c['loc']}&z=18&l=map\">локация бор</a>" if c.get("loc") else "локация йўқ")
+        return f"«{esc(c['name'])}», {esc(c['region'] or '—')}/{esc(c['district'] or '—')}, ID {c['id']}, {lc} — {esc(c['users'] or 'ҳеч ким')}"
     if kind == "apt":
         return f"«{esc(c['name'])}» ИНН {esc(c['inn'])}, {esc(c['region'] or '—')}/{esc(c['district'] or '—')}, ID {c['id']} — {esc(c['users'] or 'ҳеч ким')}"
     return f"«{esc(c['name'])}», {esc(c['spec'] or '—')}, {esc(c['work'] or '—')}, {esc(c['region'] or '—')}, ID {c['id']} — {esc(c['users'] or 'ҳеч ким')}"
 
 
 def describe(it, p, req):
+    if it["kind"] == "loc":
+        t = [item_title(it)]
+        if it.get("far"):
+            t.append("   ⚠️ Скриншотда «Вы находитесь далеко от указанного места» ёзуви бор.")
+        if it.get("caption"):
+            t.append(f"   💬 «{esc(it['caption'][:200])}»")
+        a = p.get("action")
+        if a == "loc":
+            t.append(f"   🔎 Базада: {cand_line(p['target'], 'loc')}")
+            t.append("   🗑 Локацияси <b>ўчирилади</b> (бошқа маълумотлари ўзгармайди)." if p["target"].get("loc")
+                     else "   ℹ️ Бу аптеканинг локацияси базада аллақачон бўш.")
+            if p.get("editable") is False:
+                t.append("   ❗️ Sales'да таҳрирлаш саҳифаси очилмади — қўлда текширинг.")
+        elif a == "ask":
+            t.append("   ❓ Қайси аптека? Танланг:")
+            for i, c in enumerate(p["cands"][:3], 1):
+                t.append(f"   {i}) {cand_line(c, 'loc')} ({int(c['score'] * 100)}%)")
+        else:
+            t.append("   ❗️ Бу номдаги аптека базадан топилмади — қўлда кўринг.")
+        return "\n".join(t)
     t = [item_title(it), f"   📍 {place(it)}" + (f"; тел {esc(it['phone'])}" if it.get("phone") else "")]
     a = p.get("action")
     kind = it["kind"]
@@ -620,6 +647,13 @@ def need_choice(it, p):
 def buttons(key, i, it, p):
     ch = need_choice(it, p)
     rows = []
+    if it["kind"] == "loc":
+        if p.get("action") == "ask":
+            rows.append([{"text": f"{k}) ID {c['id']}", "callback_data": f"z|{key}|{i}|c|{k - 1}"} for k, c in enumerate(p["cands"][:3], 1)])
+        elif p.get("action") == "loc" and p["target"].get("loc"):
+            rows.append([{"text": "🗑 Ҳа, локацияни ўчир", "callback_data": f"z|{key}|{i}|y|0"}])
+        rows.append([{"text": "❌ Рад эт", "callback_data": f"z|{key}|{i}|x|0"}])
+        return rows
     if ch == "cand":
         rows.append([{"text": f"{k}) ID {c['id']}", "callback_data": f"z|{key}|{i}|c|{k - 1}"} for k, c in enumerate(p["cands"][:3], 1)])
         rows.append([{"text": "➕ Янги қўш", "callback_data": f"z|{key}|{i}|n|0"}])
@@ -793,6 +827,10 @@ def attach_doctor(c, req):
 
 def execute(it, p, req):
     a, kind = p["action"], it["kind"]
+    if kind == "loc":
+        if not LIVE:
+            return True, "🧪 синов — Sales'да ўчирилмади"
+        return delete_location(p["target"]["id"])
     if a == "exists":
         return True, "базада бор, менежер бириктирилган"
     if not LIVE:
@@ -800,6 +838,160 @@ def execute(it, p, req):
     if kind == "apt":
         return add_company(it, p, req) if a == "new" else attach_company(p["target"], req)
     return add_doctor(it, p, req) if a == "new" else attach_doctor(p["target"], req)
+
+
+
+# ------------------------------------------------------------------ location deletion (screenshot from the Sales app)
+def read_shot(file_id):
+    """Gemini (free) reads the screenshot: is it the Sales app visit screen, which pharmacy, address, phone."""
+    from merch import API as GAPI, pick_model, split, _img_part, shrink
+    path = tg("getFile", file_id=file_id)["result"]["file_path"]
+    img = requests.get(f"https://api.telegram.org/file/bot{TOKEN}/{path}", timeout=60).content
+    prompt = ("Screenshot from a pharma sales CRM mobile app (Uzbekistan), usually the visit screen of a pharmacy: "
+              "title 'Визит на \"<pharmacy>\"', fields Фарм пред, Контрагент, Номер телефона, Адрес, a map; sometimes a "
+              "banner 'Вы находитесь далеко от указанного места'. Keep the original spelling. Return ONLY JSON "
+              '{"crm": true if it is such a CRM screen else false, "pharmacy": pharmacy name exactly as in the title, '
+              'without the word Визит, quotes and date, "phone": phone or "", "address": address or "", '
+              '"rep": Фарм пред or "", "far": true if the far-away banner is visible}.')
+    body = {"contents": [{"parts": [{"text": prompt}, _img_part(shrink(img, 1600))]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+    name, key = split(pick_model())
+    r = requests.post(f"{GAPI}/models/{name}:generateContent", headers={"x-goog-api-key": key}, json=body, timeout=120)
+    r.raise_for_status()
+    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"].strip().removeprefix("```json").removesuffix("```")
+    d = json.loads(txt)
+    return d[0] if isinstance(d, list) else d
+
+
+def companies_by_name(name):
+    core = re.sub(r"\s*\([^()]*\)\s*$", "", name or "").strip(" «»\"'")
+    words = sorted(re.findall(r"[^\W\d_]{3,}", core), key=len, reverse=True)
+    seen, out = set(), []
+    for q in [core] + words[:1]:
+        if not q:
+            continue
+        for r in table_all("/lists/companies", q)[:400]:
+            if str(r["id"]) in seen:
+                continue
+            seen.add(str(r["id"]))
+            loc = re.search(r"ll=(-?[\d.]+)%2C(-?[\d.]+)", str(r.get("location") or ""))
+            out.append({"id": str(r["id"]), "name": _txt(r.get("name")), "inn": _txt(r.get("inn")),
+                        "region": _txt(r.get("region_id")), "region_id": _href_id(r.get("region_id"), "regions"),
+                        "district": _txt(r.get("district_id")), "users": _txt(r.get("users")),
+                        "loc": f"{loc.group(2)},{loc.group(1)}" if loc else ""})
+        if len(out) >= 3:
+            break
+    return core, out
+
+
+def plan_loc(shot, req):
+    core, cands = companies_by_name(shot.get("pharmacy", ""))
+    reg = match_region(shot.get("address", "")) if shot.get("address") else None
+    for c in cands:
+        s = name_score(core, c["name"])
+        if cyr(re.sub(r"\W", "", core)) == cyr(re.sub(r"\W", "", c["name"])):
+            s = max(s, 0.97)
+        if reg and c["region_id"]:
+            s += 0.05 if c["region_id"] == reg["id"] else -0.15
+        if req and has_user(c["users"], req):
+            s += 0.1
+        c["score"] = round(min(s, 1.0), 2)
+    cands = sorted([c for c in cands if c["score"] >= 0.4], key=lambda c: -c["score"])
+    p = {"cands": cands[:6], "n_all": len(cands)}
+    second = cands[1]["score"] if len(cands) > 1 else 0.0
+    if cands and cands[0]["score"] >= 0.85 and cands[0]["score"] - second >= 0.1:
+        p["action"], p["target"] = "loc", cands[0]
+    else:
+        p["action"] = "ask" if cands else "none"
+    return p
+
+
+def _serialize(page):
+    """Edit form exactly as a browser submits it."""
+    from bs4 import BeautifulSoup
+    form = BeautifulSoup(page, "lxml").find("form", class_="edit_form")
+    if form is None:
+        return None
+    out = []
+    for el in form.find_all(["input", "select", "textarea"]):
+        n = el.get("name")
+        if not n or el.has_attr("disabled"):
+            continue
+        if el.name == "input":
+            ty = (el.get("type") or "text").lower()
+            if ty in ("submit", "button", "image", "reset", "file"):
+                continue
+            if ty in ("checkbox", "radio"):
+                if el.has_attr("checked"):
+                    out.append((n, el.get("value", "on")))
+                continue
+            out.append((n, el.get("value", "")))
+        elif el.name == "textarea":
+            out.append((n, el.text))
+        else:
+            opts = el.find_all("option")
+            sel = [o for o in opts if o.has_attr("selected")]
+            if el.has_attr("multiple"):
+                out += [(n, o.get("value", o.text.strip())) for o in sel]
+            elif sel or opts:
+                o = sel[-1] if sel else opts[0]
+                out.append((n, o.get("value", o.text.strip())))
+    return out
+
+
+def delete_location(cid):
+    """Empty the pharmacy's location in Sales, every other field kept (checked after saving)."""
+    url = f"{B}/lists/companies/{cid}/edit"
+    before = _serialize(S().get(url, timeout=60).text)
+    if before is None:
+        return False, "Sales'да аптеканинг таҳрирлаш саҳифаси очилмади"
+    if not dict(before).get("location", "").strip():
+        return True, "локацияси аллақачон бўш экан"
+    data = [(k, "" if k == "location" else v) for k, v in before]
+    r = S().post(url, files=[(k, (None, v)) for k, v in data], timeout=60, headers={"Referer": url})
+    after = _serialize(S().get(url, timeout=60).text) or []
+    keep = lambda f: [(k, v) for k, v in f if k not in ("_token", "location")]
+    if dict(after).get("location", "").strip():
+        return False, f"локация сақланиб қолди (HTTP {r.status_code})"
+    if keep(after) != keep(before):
+        return True, "ўчди, лекин бошқа майдонлар ҳам ўзгарганга ўхшайди: " + ", ".join(sorted({k for k, _ in set(keep(before)) ^ set(keep(after))}))
+    return True, ""
+
+
+def can_edit(cid):
+    """Read-only check (test mode): the edit page opens and has a location field."""
+    f = _serialize(S().get(f"{B}/lists/companies/{cid}/edit", timeout=60).text)
+    return f is not None and "location" in dict(f)
+
+
+def on_photo(u):
+    """A screenshot in the group (or sent to the bot by Bobur): pharmacy location deletion request."""
+    key = rkey(u["chat"], u["mid"])
+    if rload(key):
+        return
+    shot = read_shot(u["photo"])
+    print(f"::notice::shot crm={shot.get('crm')} far={shot.get('far')} has_name={bool(shot.get('pharmacy'))}")
+    if not shot.get("crm") or not shot.get("pharmacy"):
+        if u.get("private"):
+            to_bobur("Скриншотда Sales визит ойнаси ёки аптека номи топилмади.")
+        return
+    frm = {"id": u.get("from_id"), "first": u.get("first", ""), "last": u.get("last", "")}
+    req = None if u.get("private") else who(frm)
+    p = plan_loc(shot, req)
+    it = {"kind": "loc", "name": shot["pharmacy"], "address": shot.get("address", ""), "phone": shot.get("phone", ""),
+          "far": bool(shot.get("far")), "caption": u.get("text", ""), "plan": p, "state": "wait"}
+    if p["action"] == "loc":
+        p["editable"] = can_edit(p["target"]["id"])
+    r = {"chat": u["chat"], "mid": u["mid"], "from": frm, "dm": {}, "text": u.get("text", ""), "items": [it],
+         "req": req, "status": "ok", "private": bool(u.get("private"))}
+    if p["action"] != "none" and not u.get("private"):
+        react(u["chat"], u["mid"], True)
+    lk = "" if u.get("private") else link(u["chat"], u["mid"])
+    head = f"{TEST}📍 <b>Локация ўчириш</b> — {esc(frm['first'])} {esc(frm['last'])}" + (f" ({esc(uname(req))})" if req else "")
+    txt = f"{head}\n{describe(it, p, req)}" + (f"\n<a href=\"{lk}\">гуруҳдаги хабар</a>" if lk else "")
+    it["dm"] = to_bobur(txt, buttons(key, 0, it, p))
+    print(f"::notice::loc plan action={p['action']} n={p['n_all']} top={[c['score'] for c in p['cands'][:3]]} editable={p.get('editable')}")
+    rsave(key, r)
 
 
 # ------------------------------------------------------------------ handlers
@@ -885,12 +1077,15 @@ def on_callback(u):
         return
     it = r["items"][i]
     p, req = it["plan"], r["req"]
-    head = f"{TEST}<b>{esc(r['from'].get('first', ''))} {esc(r['from'].get('last', ''))}</b> ({esc(uname(req))})"
+    head = f"{TEST}<b>{esc(r['from'].get('first', ''))} {esc(r['from'].get('last', ''))}</b>" + (f" ({esc(uname(req))})" if req else "")
     if it.get("state") in ("done", "rejected"):
         return
     if act == "x":
         it["state"] = "rejected"
         to_bobur(f"{head}\n{item_title(it)}\n❌ Рад этилди.", [], edit_mid=it.get("dm"))
+    elif act == "c" and it["kind"] == "loc":
+        p["target"], p["action"] = p["cands"][opt], "loc"
+        p["editable"] = can_edit(p["target"]["id"])
     elif act == "c":
         p["target"] = p["cands"][opt]
         p["action"] = "exists" if has_user(p["target"]["users"], req) else "attach"
@@ -911,7 +1106,10 @@ def on_callback(u):
         it["state"] = "done" if ok else "failed"
         res = ("✅ " + ("Бажарилди" if LIVE else "Шуни қилган бўлардим") if ok else "❗️ Бажарилмади") + (f": {esc(why)}" if why else "")
         to_bobur(f"{head}\n{describe(it, p, req)}\n\n{res}", [] if ok else buttons(key, i, it, p), edit_mid=it.get("dm"))
-        if ok and LIVE:
+        if ok and LIVE and it["kind"] == "loc":
+            if not r.get("private"):
+                tg("sendMessage", chat_id=r["chat"], text="✅ Локация ўчирилди", reply_to_message_id=int(r["mid"]))
+        elif ok and LIVE:
             word = {"new": "✅ Базага қўшилди", "attach": "✅ Сизга бириктирилди", "exists": "✅ Базада бор, сизга бириктирилган"}[p["action"]]
             tg("sendMessage", chat_id=r["chat"], text=word, reply_to_message_id=int(r["mid"]))
     if all(x.get("state") in ("done", "rejected") for x in r["items"]):
@@ -949,7 +1147,12 @@ def main():
     u = json.loads(os.environ["UPDATE"])
     k = u.get("kind")
     print(f"::notice::kind={k} live={LIVE}")
-    if k == "private":
+    if k == "photo":
+        on_photo(u)
+    elif k == "private" and u.get("photo"):
+        if str(u.get("chat")) == str(bobur()):
+            on_photo({**u, "private": True})
+    elif k == "private":
         on_private(u)
     elif k == "cb":
         on_callback(u)

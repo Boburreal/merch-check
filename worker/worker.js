@@ -60,9 +60,13 @@ function bazaSlim(env, u) {
   const m = u.message || u.edited_message;
   if (!m || !m.from || m.from.is_bot) return null;
   const text = (m.text || m.caption || "").slice(0, 3000);
+  let photo = "";   // screenshot -> location deletion request (14.12.2026)
+  if (m.photo && m.photo.length) photo = m.photo[m.photo.length - 1].file_id;
+  else if (m.document && (m.document.mime_type || "").startsWith("image/")) photo = m.document.file_id;
   const base = { chat: m.chat.id, mid: m.message_id, from_id: m.from.id, first: m.from.first_name || "",
-                 last: m.from.last_name || "", text };
+                 last: m.from.last_name || "", text, photo };
   if (m.chat.type === "private") return edited ? null : { kind: "private", ...base };
+  if (photo) return edited ? null : { kind: "photo", ...base };
   if (/(^|\D)\d{9}(\D|$)/.test(text) ||
       /(инн|inn|стир|stir|ф\.?\s*и\.?\s*о|фио|fio|врач|специал|место\s+работ|название|образец)/i.test(text))
     return { kind: edited ? "edit" : "request", ...base };
