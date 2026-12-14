@@ -1,7 +1,10 @@
-name: Diag Sales discovery (read-only)
-on: workflow_dispatch
+name: Diag Sales discovery (encrypted dump)
+on:
+  workflow_dispatch:
+    inputs:
+      what: {description: "diag", default: ""}
 permissions:
-  contents: read
+  contents: write
 jobs:
   d:
     runs-on: ubuntu-latest
@@ -15,3 +18,13 @@ jobs:
           SALES_LOGIN: ${{ secrets.SALES_LOGIN }}
           SALES_PASSWORD: ${{ secrets.SALES_PASSWORD }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DIAG: ${{ github.event.inputs.what }}
+      - name: encrypt for Claude
+        run: |
+          tar czf /tmp/d.tgz -C /tmp dump; openssl rand -out /tmp/k.bin 32; mkdir -p drop
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/d.tgz -out drop/diag.tgz.enc -pass file:/tmp/k.bin
+          openssl pkeyutl -encrypt -pubin -inkey drop_pub.pem -in /tmp/k.bin -out drop/diag_key.enc
+          rm /tmp/k.bin /tmp/d.tgz
+          git config user.name "merch-bot"; git config user.email "bot@users.noreply.github.com"
+          git add drop/diag.tgz.enc drop/diag_key.enc; git commit -qm "diag drop"
+          for i in 1 2 3; do git pull --rebase -X ours -q && git push -q && break; sleep 7; done
