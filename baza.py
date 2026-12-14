@@ -869,6 +869,8 @@ def on_message(u, edited=False):
 
 def on_callback(u):
     me = bobur()
+    if str(u.get("from_id")) == "me" and os.environ.get("GITHUB_ACTIONS"):      # manual test run from Actions
+        u["from_id"] = me
     if not me or str(u.get("from_id")) != str(me):
         return
     _, key, i, act, opt = (u.get("data") or "").split("|")
@@ -905,6 +907,7 @@ def on_callback(u):
         if need_choice(it, p):
             return
         ok, why = execute(it, p, req)
+        print(f"::notice::execute action={p.get('action')} ok={ok} live={LIVE}")
         it["state"] = "done" if ok else "failed"
         res = ("✅ " + ("Бажарилди" if LIVE else "Шуни қилган бўлардим") if ok else "❗️ Бажарилмади") + (f": {esc(why)}" if why else "")
         to_bobur(f"{head}\n{describe(it, p, req)}\n\n{res}", [] if ok else buttons(key, i, it, p), edit_mid=it.get("dm"))
