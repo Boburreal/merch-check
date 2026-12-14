@@ -12,9 +12,9 @@ import audio
 from sales import BASE
 
 TZ = ZoneInfo("Asia/Tashkent")
-PER_DAY, PER_TP = 6, 2
+PER_DAY, PER_TP = 15, 2          # 14.12.2026: ТП to'xtadi, merch o'rniga audio ko'paytirildi (6 -> 15 МП)
 MIN_TP = 1    # kam vizitli kunlarda (masalan yakshanba) ham xodim tanlash uchun: kamida shuncha vizit bo'lsa yetarli
-TOPUP, TOPUP_HOUR = 3, 16   # bugungi kun uchun: TOPUP_HOUR dan keyin kunlik maqsad PER_DAY+TOPUP ga ko'tariladi
+TOPUP, TOPUP_HOUR = 5, 16   # bugungi kun uchun: TOPUP_HOUR dan keyin kunlik maqsad PER_DAY+TOPUP ga ko'tariladi
                             # (tushdan keyingi vizitlar ham namunaga kirsin, lekin alohida kun bo'lib emas - shu kunning o'ziga qo'shiladi)
 STORE = {'tp': 'az_file', 'mp': 'az_file_mp'}
 DEFAULT_GROUP = 'mp'        # 04.12.2026: ТП yo'q, faqat МП (ТП qo'lda: group=tp)

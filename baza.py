@@ -14,7 +14,8 @@ import store
 from sales import login, BASE
 
 TOKEN = os.environ.get("BAZA_BOT_TOKEN", "")
-LIVE = os.environ.get("BAZA_LIVE") == "1"
+LIVE = os.environ.get("BAZA_LIVE") == "1" and not os.path.exists("data/baza_hold")
+# data/baza_hold (14.12.2026): Sales salesask.uz ga ko'chdi - yangi saytda qo'shish tekshirilguncha faqat sinov rejimi
 PROJ = {"ТП": 1, "МП": 4}
 PNAME = {1: "Торговые представители", 4: "Аптечные сети"}
 INN_RE = re.compile(r"(?<!\d)(\d{9})(?!\d)")
