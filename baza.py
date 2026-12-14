@@ -673,6 +673,17 @@ def rkey(chat, mid):
 
 
 def rload(key):
+    """Fresh copy from GitHub (another run may have saved it after this run's checkout)."""
+    tok, repo = os.environ.get("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY")
+    if tok and repo:
+        try:
+            g = requests.get(f"https://api.github.com/repos/{repo}/contents/{store.DIR}/bz_r_{key}.fer?ref=main", timeout=20,
+                             headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github.raw"})
+            if g.ok:
+                os.makedirs(store.DIR, exist_ok=True)
+                open(f"{store.DIR}/bz_r_{key}.fer", "wb").write(g.content)
+        except requests.RequestException:
+            pass
     b = store.load_bytes("bz_r_" + key)
     return json.loads(b) if b else None
 
@@ -1066,12 +1077,15 @@ def on_callback(u):
     print(f"::notice::cb me_known={bool(me)} from_is_me={str(u.get('from_id')) == str(me)} chat_is_me={str(u.get('chat')) == str(me)}")
     if not me or str(u.get("from_id")) != str(me):
         return
-    _, key, i, act, opt = (u.get("data") or "").split("|")
+    parts = (u.get("data") or "").split("|")
+    if len(parts) != 5:
+        return
+    _, key, i, act, opt = parts
     i, opt = int(i), int(opt)
     r = rload(key)
     print(f"::notice::cb act={act} found={bool(r)} state={(r or {}).get('status')} item_state={((r or {}).get('items') or [{}])[min(i, len((r or {}).get('items') or [1]) - 1)].get('state') if r and r.get('items') else None}")
     if not r:
-        to_bobur("Бу заявка топилмади (эскирган).")
+        to_bobur("Бу заявка топилмади (эскирган).", [], edit_mid=u.get("mid"))
         return
     if act == "r":
         review({"chat": r["chat"], "mid": r["mid"], "text": r.get("text", ""), "from_id": r["from"]["id"],
@@ -1080,7 +1094,9 @@ def on_callback(u):
     it = r["items"][i]
     p, req = it["plan"], r["req"]
     head = f"{TEST}<b>{esc(r['from'].get('first', ''))} {esc(r['from'].get('last', ''))}</b>" + (f" ({esc(uname(req))})" if req else "")
-    if it.get("state") in ("done", "rejected"):
+    if it.get("state") in ("done", "rejected"):      # pressed again: put the final text back (Worker showed ⏳)
+        to_bobur(f"{head}\n{describe(it, p, req)}\n\n" + ("✅ Бажарилган" if it["state"] == "done" else "❌ Рад этилган"),
+                 [], edit_mid=u.get("mid"))
         return
     if act == "x":
         it["state"] = "rejected"
@@ -1102,6 +1118,7 @@ def on_callback(u):
         to_bobur(f"{head}\n{describe(it, p, req)}", buttons(key, i, it, p), edit_mid=it.get("dm"))
     if act == "y" or (act in ("c", "n", "w") and p.get("action") == "exists"):
         if need_choice(it, p):
+            to_bobur(f"{head}\n{describe(it, p, req)}", buttons(key, i, it, p), edit_mid=it.get("dm"))
             return
         ok, why = execute(it, p, req)
         print(f"::notice::execute action={p.get('action')} ok={ok} live={LIVE}")

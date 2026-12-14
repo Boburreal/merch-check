@@ -53,7 +53,7 @@ async function bazaSecret(env) {
 function bazaSlim(env, u) {
   if (u.callback_query) {
     const q = u.callback_query;
-    if (!q.message || !String(q.data || "").startsWith("z|")) return null;
+    if (!q.message || !String(q.data || "").startsWith("z|") || q.data === "z|wait") return null;
     return { kind: "cb", chat: q.message.chat.id, mid: q.message.message_id, from_id: q.from.id, data: q.data };
   }
   const edited = !!u.edited_message;
@@ -185,7 +185,13 @@ export default {
     if (url.pathname === "/baza" && req_.method === "POST" && env.BAZA_BOT_TOKEN) {
       if (req_.headers.get("X-Telegram-Bot-Api-Secret-Token") !== (await bazaSecret(env))) return new Response("forbidden", { status: 403 });
       const bu = await req_.json();
-      if (bu.callback_query) ctx.waitUntil(bazaCall(env, "answerCallbackQuery", { callback_query_id: bu.callback_query.id, text: "⏳" }));
+      if (bu.callback_query) {   // instant feedback: the buttons turn into "⏳" until GitHub answers (~10 s)
+        const q = bu.callback_query;
+        ctx.waitUntil(bazaCall(env, "answerCallbackQuery", { callback_query_id: q.id, text: "⏳ Бажарилмоқда…" }));
+        if (q.message && String(q.data || "").startsWith("z|") && q.data !== "z|wait")
+          ctx.waitUntil(bazaCall(env, "editMessageReplyMarkup", { chat_id: q.message.chat.id, message_id: q.message.message_id,
+            reply_markup: { inline_keyboard: [[{ text: "⏳ Бажарилмоқда…", callback_data: "z|wait" }]] } }));
+      }
       const s = bazaSlim(env, bu);
       if (s) ctx.waitUntil(dispatch(env, "baza.yml", { update: JSON.stringify(s) }));
       return new Response("ok");
