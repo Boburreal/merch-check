@@ -836,6 +836,8 @@ def review(u, r):
         mid = to_bobur(msg, [[{"text": "🔄 Тўғриланди — қайта текшир", "callback_data": f"z|{key}|0|r|0"}]],
                        edit_mid=r.get("dm", {}).get("bad"))
         r.setdefault("dm", {})["bad"] = mid
+        print(f"::notice::review bad: n_err={len(errs_all)} req_found={req is not None} dm={bool(mid)} "
+              f"errs={[re.sub(r'«.*?»|\(.*?\)', '', x)[:40] for x in errs_all]}")
         rsave(key, r)
         return
     react(u["chat"], u["mid"], True)
@@ -849,6 +851,9 @@ def review(u, r):
                + f"\n{describe(it, p, req)}" + "".join(f"\n⚠️ {x}" for x in it["warn"]) + quote)
         it["dm"] = to_bobur(txt, buttons(key, i, it, p), edit_mid=r.get("dm", {}).get(str(i)))
         r.setdefault("dm", {})[str(i)] = it["dm"]
+        print(f"::notice::review ok: kind={it['kind']} action={p.get('action')} n_all={p.get('n_all')} "
+              f"top={[c['score'] for c in p.get('cands', [])[:3]]} region={bool(it.get('region_m'))} district={bool(it.get('district_m'))} "
+              f"spec={bool(p.get('spec'))} wp={bool(p.get('wp'))} dm={bool(it['dm'])}")
     rsave(key, r)
 
 
