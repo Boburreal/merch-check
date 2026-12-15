@@ -45,14 +45,37 @@ TP_ENTRIES = None
 MP_EXCLUDED = None             # 15.12.2026: rasmiy МП ro'yxatida yo'q odamlarning vizitlari (hisobotga olinmaydi)
 
 
+_LAT = [("sh", "ш"), ("ch", "ч"), ("yo", "е"), ("yu", "ю"), ("ya", "я"), ("o'", "у"), ("g'", "г"), ("ts", "ц"),
+        ("a", "а"), ("b", "б"), ("d", "д"), ("e", "е"), ("f", "ф"), ("g", "г"), ("h", "х"), ("i", "и"), ("j", "ж"),
+        ("k", "к"), ("l", "л"), ("m", "м"), ("n", "н"), ("o", "о"), ("p", "п"), ("q", "к"), ("r", "р"), ("s", "с"),
+        ("t", "т"), ("u", "у"), ("v", "в"), ("x", "х"), ("y", "й"), ("z", "з"), ("c", "к"), ("w", "в")]
+
+
+def _cyr(s: str) -> str:
+    s = re.sub(r'^\([^)]*\)\s*', '', str(s)).lower().replace("’", "'").replace("ʻ", "'").replace("‘", "'")
+    if re.search(r'[a-z]', s):
+        out, i = "", 0
+        while i < len(s):
+            for a, b in _LAT:
+                if s.startswith(a, i):
+                    out += b; i += len(a); break
+            else:
+                out += s[i]; i += 1
+        s = out
+    return key(s)
+
+
 def _sim(a: str, b: str) -> float:
+    """Surname+first name similarity; Latin spelling and "Имя Фамилия" order tolerated."""
     import difflib
-    ta, tb = key(a).split(), key(b).split()
+    ta, tb = _cyr(a).split(), _cyr(b).split()
     if len(ta) < 2 or len(tb) < 2:
         return 0.0                     # a single first name is matched separately (official_filter)
-    s1 = difflib.SequenceMatcher(None, ta[0], tb[0]).ratio()
-    s2 = 1.0 if (ta[1].startswith(tb[1]) or tb[1].startswith(ta[1])) else difflib.SequenceMatcher(None, ta[1], tb[1]).ratio()
-    return 0.6 * s1 + 0.4 * s2
+    def one(x, y):
+        s1 = difflib.SequenceMatcher(None, x[0], y[0]).ratio()
+        s2 = 1.0 if (x[1].startswith(y[1]) or y[1].startswith(x[1])) else difflib.SequenceMatcher(None, x[1], y[1]).ratio()
+        return 0.6 * s1 + 0.4 * s2
+    return max(one(ta, tb), one(ta[::-1], tb))
 
 
 def official_filter(raw: pd.DataFrame, mp_people: pd.DataFrame):
