@@ -23,6 +23,28 @@ if STEP == "keys":
     print("::notice::keys ready: data/in_pub.pem")
     sys.exit(0)
 
+if STEP == "counts":            # per person December visits (official list) -> encrypted for Claude
+    import vcache
+    parts = R.load()
+    d1, d2 = dt.date(2026, 12, 1), dt.date.today()
+    _, mp = R.regroup(vcache.get('tp', d1, d2), vcache.get('mp', d1, d2), parts['tp'], parts['mp'])
+    t = mp['Тип визита'].fillna('').str.lower()
+    k = mp['Фарм. пред'].map(R.key)
+    out = []
+    for _, r in parts['mp'].iterrows():
+        sel = k == r['key']
+        out.append({"name": r['name'], "region": r['region'], "apt": int((sel & ~t.str.contains('врач')).sum()),
+                    "doc": int((sel & t.str.contains('врач')).sum()),
+                    "last": str(mp.loc[sel, 'Дата'].map(lambda x: dt.datetime.strptime(x, '%d.%m.%Y').date()).max()) if sel.any() else ""})
+    ex = R.MP_EXCLUDED
+    out.append({"excluded": ex['Фарм. пред'].value_counts().to_dict() if ex is not None and len(ex) else {}})
+    json.dump(out, open("/tmp/c.json", "w"), ensure_ascii=False)
+    subprocess.run("openssl rand -out /tmp/k2.bin 32 && openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/c.json "
+                   "-out drop/mp_counts.enc -pass file:/tmp/k2.bin && openssl pkeyutl -encrypt -pubin -inkey drop_pub.pem "
+                   "-in /tmp/k2.bin -out drop/mp_counts_key.enc && rm /tmp/k2.bin /tmp/c.json", shell=True, check=True)
+    print(f"::notice::counts: {len(out) - 1} people, zero visits {sum(1 for x in out[:-1] if x['apt'] + x['doc'] == 0)}")
+    sys.exit(0)
+
 # ---- apply
 open("/tmp/in_priv.pem", "wb").write(R._fernet().decrypt(open("data/in_priv.enc", "rb").read()))
 subprocess.run(["openssl", "pkeyutl", "-decrypt", "-inkey", "/tmp/in_priv.pem", "-in", "drop/mp_list_key.enc", "-out", "/tmp/k.bin"], check=True)
