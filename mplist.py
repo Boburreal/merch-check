@@ -45,6 +45,22 @@ if STEP == "counts":            # per person December visits (official list) -> 
     print(f"::notice::counts: {len(out) - 1} people, zero visits {sum(1 for x in out[:-1] if x['apt'] + x['doc'] == 0)}")
     sys.exit(0)
 
+if STEP == "add":               # add people to the official list: drop/mp_add.enc (same encryption as apply)
+    open("/tmp/in_priv.pem", "wb").write(R._fernet().decrypt(open("data/in_priv.enc", "rb").read()))
+    subprocess.run(["openssl", "pkeyutl", "-decrypt", "-inkey", "/tmp/in_priv.pem", "-in", "drop/mp_add_key.enc", "-out", "/tmp/k.bin"], check=True)
+    subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-in", "drop/mp_add.enc", "-out", "/tmp/a.json", "-pass", "file:/tmp/k.bin"], check=True)
+    add = json.load(open("/tmp/a.json"))
+    for f in ("/tmp/in_priv.pem", "/tmp/k.bin", "/tmp/a.json", "drop/mp_add.enc", "drop/mp_add_key.enc"):
+        os.remove(f)
+    parts = R.load()
+    mp = parts["mp"]
+    rows = [{"name": a["name"], "region": REG.get(a["region"].strip().lower(), a["region"]), "key": R.key(a["name"]), "official": 1}
+            for a in add if R.key(a["name"]) not in set(mp["key"])]
+    parts["mp"] = pd.concat([mp, pd.DataFrame(rows)], ignore_index=True)
+    R.save(parts)
+    print(f"::notice::added {len(rows)} to official МП list, now {len(parts['mp'])}")
+    sys.exit(0)
+
 # ---- apply
 open("/tmp/in_priv.pem", "wb").write(R._fernet().decrypt(open("data/in_priv.enc", "rb").read()))
 subprocess.run(["openssl", "pkeyutl", "-decrypt", "-inkey", "/tmp/in_priv.pem", "-in", "drop/mp_list_key.enc", "-out", "/tmp/k.bin"], check=True)
