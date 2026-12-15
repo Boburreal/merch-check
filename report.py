@@ -188,10 +188,18 @@ if os.environ.get('NO_REGROUP'):            # tarixiy oylar: shu paytdagi roster
     raw_tp, raw_mp = vcache.get('tp', f1, d2), vcache.get('mp', f1, d2)
 else:
     raw_tp, raw_mp = R.regroup(vcache.get('tp', f1, d2), vcache.get('mp', f1, d2), tp_people, mp_people)   # roster decides ТП / МП
-    # 14.12.2026: dekabrdan hamma vizit МП. ТП ro'yxatidagi odam МП hisobotida hududi bilan chiqishi uchun МП ro'yxatiga qo'shiladi
-    _miss = tp_people[~tp_people['key'].isin(set(mp_people['key']))]
-    if len(_miss):
-        mp_people = pd.concat([mp_people, _miss[[c for c in mp_people.columns if c in _miss.columns]]], ignore_index=True)
+    # 15.12.2026: МП ro'yxati = Boburning rasmiy ro'yxati (roster mp, official=1); ТП ro'yxati МП ga qo'shilmaydi.
+    _ex = R.MP_EXCLUDED if R.MP_EXCLUDED is not None else pd.DataFrame()
+    if MODE in ("daily", "update") and len(_ex):
+        _exc = _ex['Фарм. пред'].map(lambda n: re.sub(r'\s*\([^()]*\)\s*$', '', str(n)).strip()).value_counts()
+        print(f"::notice::rasmiy МП ro'yxatida yo'q: {len(_exc)} kishi, {len(_ex)} vizit -> hisobotga olinmadi")
+        if MODE == "daily":
+            try:
+                send_text("ℹ️ <b>МП рўйхатида йўқ — ҳисоботга олинмади</b> (01–{:%d.%m})\n".format(d2)
+                          + "\n".join(f"• {n} — {c} та" for n, c in _exc.items())
+                          + "\n\nКимдир рўйхатда бўлиши керак бўлса, айтинг — қўшиб қўяман.")
+            except Exception as e:
+                print(f"::warning::excluded notice not sent: {str(e)[:100]}")
     _te = R.TP_ENTRIES if R.TP_ENTRIES is not None else pd.DataFrame()
     if MODE in ("daily", "update") and len(_te):
         _day = pd.to_datetime(_te['Дата'], format='%d.%m.%Y', errors='coerce').dt.date == d2

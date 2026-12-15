@@ -53,7 +53,7 @@ def score(a, b):
     if not ta or not tb:
         return 0.0
     if len(ta) == 1:                                           # only a first name ("Умида")
-        return max((0.85 if (x.startswith(ta[0]) or ta[0].startswith(x)) else 0) for x in tb)
+        return max((0.9 if x == ta[0] else 0) for x in tb)
     s1 = difflib.SequenceMatcher(None, ta[0], tb[0]).ratio()
     f1, f2 = ta[1] if len(ta) > 1 else "", tb[1] if len(tb) > 1 else ""
     s2 = 1.0 if f1 and f2 and (f1.startswith(f2) or f2.startswith(f1)) else difflib.SequenceMatcher(None, f1, f2).ratio()
@@ -65,13 +65,13 @@ for it in lst:
     reg_raw = re.sub(r'\s+', ' ', str(it.get("region") or "")).strip().lower()
     reg = REG.get(reg_raw, it.get("region"))
     best = sorted(((score(nm, v["name"]), k) for k, v in names.items()), reverse=True)[:3]
-    if len(toks(nm)) == 1:                                     # single name: also the region must fit
-        best = [(s, k) for s, k in best if old_reg.get(k, reg) == reg] or best
-    s, k = best[0] if best else (0, None)
+    if len(toks(nm)) == 1:                                     # single name: the region must fit too
+        best = [(s, k) for s, k in best if old_reg.get(k) == reg] or [(0.0, None)]
+    s, k = best[0] if best else (0.0, None)
     second = best[1][0] if len(best) > 1 else 0
     ok = k is not None and s >= 0.8 and (s - second >= 0.05 or s >= 0.97)
-    sales_name = names[k]["name"] if ok else nm
-    rows.append({"name": sales_name, "region": old_reg.get(R.key(sales_name)) or reg, "key": R.key(sales_name), "official": 1})
+    sales_name = clean(names[k]["name"]) if ok else nm
+    rows.append({"name": sales_name, "region": reg or old_reg.get(R.key(sales_name)), "key": R.key(sales_name), "official": 1})
     match.append({"list": nm, "region_list": it.get("region"), "sales": sales_name if ok else "", "score": round(s, 2),
                   "visits_nov_dec": names[k]["n"] if ok else 0, "alts": [(names[x]["name"], round(y, 2)) for y, x in best[1:3]]})
 mp = pd.DataFrame(rows).drop_duplicates("key")

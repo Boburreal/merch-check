@@ -42,6 +42,45 @@ def load() -> dict:
 
 ALL_MP_FROM = '2026-12-01'     # Bobur 14.12.2026: faqat МП
 TP_ENTRIES = None
+MP_EXCLUDED = None             # 15.12.2026: rasmiy МП ro'yxatida yo'q odamlarning vizitlari (hisobotga olinmaydi)
+
+
+def _sim(a: str, b: str) -> float:
+    import difflib
+    ta, tb = key(a).split(), key(b).split()
+    if len(ta) < 2 or len(tb) < 2:
+        return 0.0                     # a single first name is matched separately (official_filter)
+    s1 = difflib.SequenceMatcher(None, ta[0], tb[0]).ratio()
+    s2 = 1.0 if (ta[1].startswith(tb[1]) or tb[1].startswith(ta[1])) else difflib.SequenceMatcher(None, ta[1], tb[1]).ratio()
+    return 0.6 * s1 + 0.4 * s2
+
+
+def official_filter(raw: pd.DataFrame, mp_people: pd.DataFrame):
+    """Keep only visits of people in Bobur's official МП list (spelling differences tolerated: name -> list spelling)."""
+    off = mp_people[mp_people.get('official', pd.Series(dtype=float)).fillna(0).astype(float) > 0] if 'official' in mp_people else mp_people.iloc[0:0]
+    if not len(off) or not len(raw):
+        return raw, raw.iloc[0:0]
+    names = dict(zip(off['key'], off['name']))
+    cache = {}
+    # list entries with only a first name ("Умида"): the one person in the visits with that first name, if unique
+    for k, nm in list(names.items()):
+        if len(k.split()) == 1:
+            hits = {key(x) for x in raw['Фарм. пред'].dropna() if k in key(x).split()[1:2]}
+            if len(hits) == 1:
+                cache[hits.pop()] = k
+    def to_off(n):
+        k = key(n)
+        if k in names:
+            return k
+        if k not in cache:
+            best = max(names, key=lambda x: _sim(n, names[x]))
+            cache[k] = best if _sim(n, names[best]) >= 0.85 else None
+        return cache[k]
+    m = raw['Фарм. пред'].map(to_off)
+    keep = raw[m.notna()].copy()
+    mk = m[m.notna()]
+    keep['Фарм. пред'] = [f"{names[k]} (Медицинский представитель)" for k in mk]   # one spelling = the list's; all МП
+    return keep.reset_index(drop=True), raw[m.isna()].reset_index(drop=True)
 
 
 def regroup(raw_tp: pd.DataFrame, raw_mp: pd.DataFrame, tp_people: pd.DataFrame, mp_people: pd.DataFrame):
@@ -72,9 +111,13 @@ def regroup(raw_tp: pd.DataFrame, raw_mp: pd.DataFrame, tp_people: pd.DataFrame,
     to_tp = km.isin(tk) & ~km.isin(mk)
     new_tp = pd.concat([raw_tp[~to_mp], raw_mp[to_tp]], ignore_index=True)
     new_mp = pd.concat([raw_mp[~to_tp], raw_tp[to_mp]], ignore_index=True)
-    new_mp = pd.concat([new_mp, keep_mp], ignore_index=True)
+    global MP_EXCLUDED
+    late_mp = keep_mp
+    late_mp, MP_EXCLUDED = official_filter(late_mp, mp_people)
+    new_mp = pd.concat([new_mp, late_mp], ignore_index=True)
     print(f"::notice::regroup: {int(to_mp.sum())} visits ТП->МП, {int(to_tp.sum())} visits МП->ТП (gacha {ALL_MP_FROM}); "
-          f"{ALL_MP_FROM} dan hammasi МП, shundan ТП loyihasida kiritilgan: {len(TP_ENTRIES)}")
+          f"{ALL_MP_FROM} dan hammasi МП, shundan ТП loyihasida kiritilgan: {len(TP_ENTRIES)}; "
+          f"rasmiy ro'yxatda yo'q (olinmadi): {len(MP_EXCLUDED) if MP_EXCLUDED is not None else 0} vizit")
     return new_tp, new_mp
 
 
