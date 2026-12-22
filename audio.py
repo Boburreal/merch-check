@@ -67,7 +67,7 @@ def ask_ai(model: str, data: bytes, mime: str, prompt: str = None, attempts: int
         try:
             r = requests.post(f"{merch.API}/models/{_name}:generateContent", headers={"x-goog-api-key": _key},
                               json=body, timeout=timeout)
-            if r.status_code in (403, 404) or (r.status_code == 429 and ("PerDay" in r.text or "per day" in r.text.lower())):
+            if r.status_code in (401, 403, 404) or (r.status_code == 429 and ("PerDay" in r.text or "per day" in r.text.lower())):
                 raise merch.DailyQuotaExceeded(f"{model}: {r.status_code}")
             if r.status_code in (429, 500, 503):
                 raise RuntimeError(f"{r.status_code}")
@@ -105,6 +105,8 @@ def ai(data: bytes, mime: str, prompt: str = None, full_first: bool = True) -> d
 
 
 _AUDIO_DEAD = set()
+_COOL, _STRIKES, _WAITED = {}, {}, [0.0]       # model -> rest until / failures in a row; seconds spent waiting in this run
+COOLDOWN, MAX_STRIKES, WAIT_BUDGET = 180, 6, 1500
 
 
 _STRONG = None
@@ -132,21 +134,35 @@ def ai_two(data: bytes, mime: str, prompt: str = None) -> list:
         chain = [os.environ["GEMINI_MODEL"]]
     else:
         chain = [m for m in _strong() if m not in _AUDIO_DEAD]
-    out = []
-    for model in chain:
-        if len(out) == 2:
+    out, tried = [], set()
+    while len(out) < 2:
+        left = [m for m in chain if m not in tried and m not in _AUDIO_DEAD]
+        if not left:
             break
+        ready = [m for m in left if _COOL.get(m, 0) <= time.time()]
+        if not ready:                          # every model is overloaded: wait for the first one, within the run's wait budget
+            pause = max(1.0, min(_COOL[m] for m in left) - time.time())
+            if _WAITED[0] + pause > WAIT_BUDGET:
+                break
+            time.sleep(pause); _WAITED[0] += pause
+            continue
+        model = ready[0]
         try:
-            a = ask_ai(model, data, mime, prompt, attempts=3, timeout=100)
+            a = ask_ai(model, data, mime, prompt, attempts=2, timeout=100)
             a['_model'] = model
+            tried.add(model); _STRIKES[model] = 0
             out.append(a)
             if _clean_speech(a):               # a clear, non-repetitive transcript needs no second opinion (saves the free quota)
                 break
-        except merch.DailyQuotaExceeded:
+        except merch.DailyQuotaExceeded as e:   # daily limit over / key rejected: no use trying again in this run
             _AUDIO_DEAD.add(model)
-        except Exception as e:                  # slow / overloaded model: skip it for the rest of this run (it wasted an hour today)
-            _AUDIO_DEAD.add(model)
-            print("::warning::audio model " + model + " " + str(e)[:80])
+            print("::warning::audio model off: " + str(e)[:80])
+        except Exception as e:                  # overloaded (503) / slow: rest it a few minutes, drop it only after several failures in a row
+            _STRIKES[model] = _STRIKES.get(model, 0) + 1
+            _COOL[model] = time.time() + COOLDOWN
+            if _STRIKES[model] >= MAX_STRIKES:
+                _AUDIO_DEAD.add(model)
+                print("::warning::audio model " + model + " " + str(e)[:80])
     return out
 
 
