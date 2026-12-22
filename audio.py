@@ -107,6 +107,7 @@ def ai(data: bytes, mime: str, prompt: str = None, full_first: bool = True) -> d
 _AUDIO_DEAD = set()
 _COOL, _STRIKES, _WAITED = {}, {}, [0.0]       # model -> rest until / failures in a row; seconds spent waiting in this run
 COOLDOWN, MAX_STRIKES, WAIT_BUDGET = 180, 6, 1500
+_T0, AI_BUDGET = time.time(), 3600             # no new AI requests after an hour of work
 
 
 _STRONG = None
@@ -135,7 +136,7 @@ def ai_two(data: bytes, mime: str, prompt: str = None) -> list:
     else:
         chain = [m for m in _strong() if m not in _AUDIO_DEAD]
     out, tried = [], set()
-    while len(out) < 2:
+    while len(out) < 2 and time.time() - _T0 < AI_BUDGET:   # the job must finish and save the file before the next run
         left = [m for m in chain if m not in tried and m not in _AUDIO_DEAD]
         if not left:
             break
