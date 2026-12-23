@@ -18,12 +18,16 @@ on:
       year: {description: "resend_month uchun: YYYY, bo'sh = joriy yil", default: ""}
 permissions:
   contents: write
+concurrency:          # two runs at once overwrote each other's file (23.12.2026): the second one waits
+  group: az
+  cancel-in-progress: false
 jobs:
   a:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with: {ref: main}     # after waiting: the newest saved file, not the one from trigger time
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r requirements-bot.txt
