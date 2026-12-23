@@ -82,7 +82,8 @@ def ask_ai(model: str, data: bytes, mime: str, prompt: str = None, attempts: int
                               json=body, timeout=timeout)
             _count(_name, r.status_code)
             if r.status_code in (401, 403, 404) or (r.status_code == 429 and ("PerDay" in r.text or "per day" in r.text.lower())):
-                raise merch.DailyQuotaExceeded(f"{model}: {r.status_code}")
+                q = sorted(set(re.findall(r'"quotaId":\s*"([^"]+)"', r.text))) + re.findall(r'"quotaValue":\s*"([^"]+)"', r.text)
+                raise merch.DailyQuotaExceeded(f"{model}: {r.status_code} {' '.join(q)}")
             if r.status_code in (429, 500, 503):
                 raise RuntimeError(f"{r.status_code}")
             r.raise_for_status()
@@ -179,7 +180,7 @@ def ai_two(data: bytes, mime: str, prompt: str = None) -> list:
                 break
         except merch.DailyQuotaExceeded as e:   # daily limit over / key rejected: no use trying again in this run
             _AUDIO_DEAD.add(model)
-            print("::warning::audio model off: " + str(e)[:80])
+            print("::warning::audio model off: " + str(e)[:220])
         except Exception as e:                  # overloaded (503) / slow: rest it a few minutes, drop it only after several failures in a row
             _STRIKES[model] = _STRIKES.get(model, 0) + 1
             _COOL[model] = time.time() + COOLDOWN
