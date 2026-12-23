@@ -126,7 +126,9 @@ def ai(data: bytes, mime: str, prompt: str = None, full_first: bool = True) -> d
 
 _AUDIO_DEAD = set()
 _COOL, _STRIKES, _WAITED = {}, {}, [0.0]       # model -> rest until / failures in a row; seconds spent waiting in this run
-COOLDOWN, MAX_STRIKES, WAIT_BUDGET = 180, 6, 1500
+# 23.12.2026: failed (503) requests also use up the free 20/day, so: no quick retries, and after 2 failures in a row
+# leave the model alone until the next run (its remaining daily requests are kept for a calmer hour)
+COOLDOWN, MAX_STRIKES, WAIT_BUDGET = 300, 2, 1500
 _T0, AI_BUDGET = time.time(), 3600             # no new AI requests after an hour of work
 
 
@@ -169,7 +171,7 @@ def ai_two(data: bytes, mime: str, prompt: str = None) -> list:
             continue
         model = ready[0]
         try:
-            a = ask_ai(model, data, mime, prompt, attempts=2, timeout=100)
+            a = ask_ai(model, data, mime, prompt, attempts=1, timeout=100)
             a['_model'] = model
             tried.add(model); _STRIKES[model] = 0
             out.append(a)
