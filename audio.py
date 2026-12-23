@@ -1,7 +1,7 @@
 """Visit audio recordings (Запись): every ТП/МП visit records the conversation in the pharmacy.
 Free check (ffmpeg, no AI limit): is there a recording, how long, how much of it is silence / how loud.
 AI check (Gemini, uses the free daily limit): is it a real conversation with a pharmacist, about our products."""
-import json, os, re, subprocess, tempfile, time
+import atexit, json, os, re, subprocess, tempfile, time
 import requests
 
 from sales import BASE
@@ -57,6 +57,19 @@ def measure(path: str) -> dict:
             "mean_db": float(mean.group(1)) if mean else None, "max_db": float(peak.group(1)) if peak else None}
 
 
+_STAT = {}                                     # where the free daily requests go: {model: {http code / timeout / ...: n}}
+
+
+def _count(name, what):
+    d = _STAT.setdefault(name, {}); d[str(what)] = d.get(str(what), 0) + 1
+
+
+@atexit.register
+def _print_stat():
+    if _STAT:
+        print(f"::notice::audio requests {_STAT}")
+
+
 def ask_ai(model: str, data: bytes, mime: str, prompt: str = None, attempts: int = 5, timeout: int = 240) -> dict:
     import base64
     body = {"contents": [{"parts": [{"text": prompt or PROMPT}, {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}]}],
@@ -67,6 +80,7 @@ def ask_ai(model: str, data: bytes, mime: str, prompt: str = None, attempts: int
         try:
             r = requests.post(f"{merch.API}/models/{_name}:generateContent", headers={"x-goog-api-key": _key},
                               json=body, timeout=timeout)
+            _count(_name, r.status_code)
             if r.status_code in (401, 403, 404) or (r.status_code == 429 and ("PerDay" in r.text or "per day" in r.text.lower())):
                 raise merch.DailyQuotaExceeded(f"{model}: {r.status_code}")
             if r.status_code in (429, 500, 503):
@@ -78,6 +92,12 @@ def ask_ai(model: str, data: bytes, mime: str, prompt: str = None, attempts: int
         except merch.DailyQuotaExceeded:
             raise
         except (requests.exceptions.RequestException, json.JSONDecodeError, KeyError, IndexError, RuntimeError) as e:
+            if isinstance(e, requests.exceptions.Timeout):
+                _count(_name, "timeout")
+            elif isinstance(e, requests.exceptions.ConnectionError):
+                _count(_name, "conn")
+            elif isinstance(e, (json.JSONDecodeError, KeyError, IndexError)):
+                _count(_name, "bad-answer")
             # network timeout / 429-500-503 / malformed JSON - all transient, worth a retry before giving up on this model
             if attempt == attempts - 1:
                 raise RuntimeError(f"Gemini audio: too many retries ({str(e)[:60]})")
