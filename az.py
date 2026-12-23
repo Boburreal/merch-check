@@ -13,9 +13,9 @@ import audio
 from sales import BASE
 
 TZ = ZoneInfo("Asia/Tashkent")
-PER_DAY, PER_TP = 15, 2          # 14.12.2026: ТП to'xtadi, merch o'rniga audio ko'paytirildi (6 -> 15 МП)
+PER_DAY, PER_TP = 7, 2           # 23.12.2026 (Bobur): kuniga jami 10 МП x 2 vizit (7 + 3), tekin Gemini limiti yetishi uchun (oldin 15 + 5)
 MIN_TP = 1    # kam vizitli kunlarda (masalan yakshanba) ham xodim tanlash uchun: kamida shuncha vizit bo'lsa yetarli
-TOPUP, TOPUP_HOUR = 5, 16   # bugungi kun uchun: TOPUP_HOUR dan keyin kunlik maqsad PER_DAY+TOPUP ga ko'tariladi
+TOPUP, TOPUP_HOUR = 3, 16   # bugungi kun uchun: TOPUP_HOUR dan keyin kunlik maqsad PER_DAY+TOPUP ga ko'tariladi
                             # (tushdan keyingi vizitlar ham namunaga kirsin, lekin alohida kun bo'lib emas - shu kunning o'ziga qo'shiladi)
 STORE = {'tp': 'az_file', 'mp': 'az_file_mp'}
 DEFAULT_GROUP = 'mp'        # 04.12.2026: ТП yo'q, faqat МП (ТП qo'lda: group=tp)
@@ -449,10 +449,10 @@ def run(days, send=True, grp='tp'):
     if _o.environ.get('AZ_REDO'):
         print(f"::notice::az redo: removed old blocks {[f'{d:%d.%m}' for d in days if drop_day(ws, f'{d:%d.%m}')]}")
     t_start = dt.datetime.now(TZ)
-    refilled = refill(ws, 1 if grp == 'tp' else 4)
+    proj_ = 1 if grp == 'tp' else 4
     today_ = dt.datetime.now(TZ).date()
     want_extra = today_ in days and grp == 'mp'
-    have_counts = {b[0]: len(b[1]) for b in blocks(ws)} if not getattr(wb, '_az_tmpl', 0) else {}
+    have_counts = {b[0]: len({key(m) for m in b[1]}) for b in blocks(ws)} if not getattr(wb, '_az_tmpl', 0) else {}
 
     def target_for(d):
         if d != today_:
@@ -468,6 +468,7 @@ def run(days, send=True, grp='tp'):
             need = target_for(d) - have_counts[dd]
             if need > 0:
                 plan.append((d, need, False))
+    refilled = refill(ws, proj_) if not plan else 0      # a new day goes first, old unchecked rows after it (below)
     if not plan and not refilled and not want_extra:
         print(f"::notice::az {grp}: nothing new"); return
     regions = {}
@@ -503,9 +504,13 @@ def run(days, send=True, grp='tp'):
             topped.append((d, rows))
         kind = 'янги' if is_new else 'қўшимча (туш. кейин)'
         print(f"::notice::az {grp} {d} [{kind}]: {len({r['who'] for r in rows})} {LABEL[grp]}, {len(rows)} rows")
+    if plan:
+        refilled = refill(ws, proj_)
     # Qo'shimcha МП (Bobur 04.12): bugungi maqsad bajarilgach, Gemini limiti yetsa va vaqt chegarasidan oshmasa
     extra_rows = []
-    if want_extra and f"{today_:%d.%m}" in {b[0] for b in blocks(ws)}:
+    unchecked = any(isinstance(r[6].value, str) and r[6].value.startswith('Текширилмади') for r in ws.iter_rows(min_row=1))
+    # extras only when the day's 10 МП are complete and no unchecked rows are left (they need the limit first)
+    if want_extra and not unchecked and dt.datetime.now(TZ).hour >= TOPUP_HOUR and f"{today_:%d.%m}" in {b[0] for b in blocks(ws)}:
         stop = min(t_start + dt.timedelta(minutes=EXTRA_MIN),
                    dt.datetime.combine(today_, dt.time(*EXTRA_STOP), TZ))
         k = 0
