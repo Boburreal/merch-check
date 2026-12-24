@@ -30,9 +30,15 @@ def _fernet():
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(k).digest()))
 
 
-def load() -> dict:
+def month_path(month=None):
+    """data/roster_YYYY-MM.enc = roster frozen for that month (month_roster.py); otherwise the current roster."""
+    p = os.path.join(os.path.dirname(PATH), f"roster_{month}.enc") if month else PATH
+    return p if os.path.exists(p) else PATH
+
+
+def load(month=None) -> dict:
     """{'tp': DataFrame(name, region, plan, key), 'mp': DataFrame(name, region, key), 'seed_merch': DataFrame}"""
-    raw = json.loads(_fernet().decrypt(open(PATH, "rb").read()))
+    raw = json.loads(_fernet().decrypt(open(month_path(month), "rb").read()))
     parts = {k: pd.read_csv(io.StringIO(v)) for k, v in raw.items()}
     for k in ('tp', 'mp'):                         # keys are recomputed so spelling rules (ё/е, қ/к ...) stay consistent
         if k in parts and 'name' in parts[k]:
@@ -144,7 +150,8 @@ def regroup(raw_tp: pd.DataFrame, raw_mp: pd.DataFrame, tp_people: pd.DataFrame,
     return new_tp, new_mp
 
 
-def save(parts: dict):
+def save(parts: dict, month=None):
     raw = {k: v.to_csv(index=False) for k, v in parts.items()}
     os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    open(PATH, "wb").write(_fernet().encrypt(json.dumps(raw, ensure_ascii=False).encode()))
+    path = os.path.join(os.path.dirname(PATH), f"roster_{month}.enc") if month else PATH
+    open(path, "wb").write(_fernet().encrypt(json.dumps(raw, ensure_ascii=False).encode()))

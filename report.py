@@ -147,9 +147,15 @@ MON = {1: 'Январь', 2: 'Февраль', 3: 'Март', 4: 'Апрель',
        9: 'Сентябрь', 10: 'Октябрь', 11: 'Ноябрь', 12: 'Декабрь'}
 
 
+FORCE_MP = {}      # month roster only: name key in Sales -> list spelling; all visits of these people are МП
+
+
 def load_people():
     try:
-        r = R.load()
+        month = f"{d2:%Y-%m}" if f"{d1:%Y-%m}" == f"{d2:%Y-%m}" else None     # finished month with its own frozen roster (e.g. 2026-11)
+        r = R.load(month)
+        if r.get('force_mp') is not None:
+            FORCE_MP.update(zip(r['force_mp']['alias'], r['force_mp']['name']))
         return r['tp'], r['mp'], r.get('seed_merch')
     except Exception as e:
         print(f"::warning::roster not available ({str(e)[:80]}) - everyone treated as new, plan 15")
@@ -245,6 +251,15 @@ _mpx = {R.key(x) for x in (os.environ.get('MP_EXCLUDE') or '').split(';') if x.s
 if _mpx:                            # qo'lda: shu odamlar МП hisobotida ko'rinmasin (masalan o'sha oyda ТП bo'lganlar)
     mp_people = mp_people[~mp_people['key'].isin(_mpx)].reset_index(drop=True)
     print(f"::notice::MP_EXCLUDE: {len(_mpx)} киши МП рўйхатидан олинди")
+if FORCE_MP:                        # Bobur 24.12.2026: ноябрда белгиланган ТП лар -> МП (ойлик рўйхат, month_roster.py)
+    _kt = raw_tp['Фарм. пред'].map(R.key)
+    _mv = raw_tp[_kt.isin(FORCE_MP)]
+    raw_mp = pd.concat([raw_mp, _mv], ignore_index=True)
+    raw_tp = raw_tp[~_kt.isin(FORCE_MP)].reset_index(drop=True)
+    _km = raw_mp['Фарм. пред'].map(R.key)
+    _s = _km.isin(FORCE_MP)
+    raw_mp.loc[_s, 'Фарм. пред'] = [f"{FORCE_MP[k]} (Медицинский представитель)" for k in _km[_s]]
+    print(f"::notice::FORCE_MP: {len(set(FORCE_MP.values()))} киши, {len(_mv)} визит ТП -> МП, жами уларда {int(_s.sum())}")
 tp = prepare(raw_tp, 'ТП', loc_log)
 tp = tp[~tp['Лавозим'].str.contains('Медицин')]
 mp = prepare(raw_mp, 'МП', loc_log)

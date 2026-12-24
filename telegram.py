@@ -60,6 +60,8 @@ def _post(method, tries=4, **kw):
 
 
 def send_text(text: str):
+    if os.environ.get("NO_TG"):            # test run: nothing is sent, files go to drop/ for Claude
+        return
     for i in range(0, len(text), 4000):
         r = _post("sendMessage", timeout=30,
                   data={"chat_id": chat_id(), "text": text[i:i + 4000], "parse_mode": "HTML"})
@@ -68,6 +70,8 @@ def send_text(text: str):
 
 
 def send_file(path: str, caption: str = ""):
+    if os.environ.get("NO_TG"):
+        return
     with open(path, "rb") as f:
         r = _post("sendDocument", timeout=120,
                   data={"chat_id": chat_id(), "caption": caption[:1000]}, files={"document": f})
