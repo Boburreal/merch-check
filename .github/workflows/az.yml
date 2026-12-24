@@ -32,7 +32,9 @@ jobs:
         with: {python-version: "3.12"}
       - run: pip install -r requirements-bot.txt
       - run: python az.py
+        timeout-minutes: 90      # stop before the job limit, so the next step still saves what is done
         env:
+          PYTHONUNBUFFERED: '1'
           AZ_MODE: ${{ inputs.mode }}
           GEMINI_MODEL: ${{ inputs.model }}
           AZ_FROM: ${{ inputs.from }}

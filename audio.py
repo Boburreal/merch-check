@@ -190,6 +190,112 @@ def ai_two(data: bytes, mime: str, prompt: str = None) -> list:
     return out
 
 
+BATCH_N, BATCH_SEC, BATCH_BYTES = 5, 900, 12_000_000   # 24.12.2026: several recordings in ONE request - the free limit counts requests, not minutes
+
+
+def ai_left() -> bool:
+    """Is there still any strong model to ask in this run?"""
+    return time.time() - _T0 < AI_BUDGET and any(m not in _AUDIO_DEAD for m in _strong())
+
+
+def ask_batch(model: str, items: list, prompt: str, timeout: int = 300) -> dict:
+    """items [(id, bytes, mime)] -> {id: answer}. Every recording is labelled; an answer without a known id is ignored."""
+    import base64
+    ids = [str(i) for i, _, _ in items]
+    parts = [{"text": prompt + f"""
+
+THERE ARE {len(items)} SEPARATE RECORDINGS of different visits, with ids {', '.join(ids)}. Treat each one completely on its own: never move
+words, products or numbers from one recording to another. Each recording follows its own label.
+Instead of a single object return ONLY a JSON array with exactly {len(items)} objects, one per recording:
+[{{"id": "<id from the label>", "transcript": "...", "comment": "...", "speech_seconds": number}}, ...]"""}]
+    for i, data, mime in items:
+        parts += [{"text": f"RECORDING id={i}:"}, {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}]
+    name, key = merch.split(model)
+    try:
+        r = requests.post(f"{merch.API}/models/{name}:generateContent", headers={"x-goog-api-key": key}, timeout=timeout,
+                          json={"contents": [{"parts": parts}], "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}})
+    except requests.exceptions.Timeout:
+        _count(name, "timeout"); raise
+    _count(name, r.status_code)
+    if r.status_code in (401, 403, 404) or (r.status_code == 429 and ("PerDay" in r.text or "per day" in r.text.lower())):
+        q = sorted(set(re.findall(r'"quotaId":\s*"([^"]+)"', r.text))) + re.findall(r'"quotaValue":\s*"([^"]+)"', r.text)
+        raise merch.DailyQuotaExceeded(f"{model}: {r.status_code} {' '.join(q)}")
+    r.raise_for_status()
+    ps = r.json()["candidates"][0]["content"]["parts"]
+    txt = "".join(p.get("text", "") for p in ps if not p.get("thought")).strip().removeprefix("```json").removesuffix("```")
+    d = json.loads(txt)
+    if isinstance(d, dict):
+        d = d.get("recordings") or [d]
+    out, seen = {}, {}
+    for a in d:
+        i = str(a.get("id", "")).strip() if isinstance(a, dict) else ""
+        if i in ids and i not in out and isinstance(a.get("transcript"), str):
+            out[i] = a
+    # the same talk written under two recordings = the model mixed them up: neither answer is used
+    bad = set()
+    for i, a in out.items():
+        w = re.findall(r"\w+", a["transcript"].lower())
+        if len(w) < 12:
+            continue
+        for j, wj in seen.items():
+            import difflib
+            if difflib.SequenceMatcher(None, w, wj, autojunk=False).ratio() > 0.7:
+                bad |= {i, j}
+        seen[i] = w
+    return {i: a for i, a in out.items() if i not in bad}
+
+
+def ai_many(items: list, prompt: str) -> dict:
+    """items [(id, bytes, mime, seconds)] -> {id: [answers]}: same rule as ai_two (a clear transcript is enough, otherwise two
+    DIFFERENT models), but up to BATCH_N recordings share one request."""
+    ans = {str(i[0]): [] for i in items}
+    tried = {str(i[0]): set() for i in items}
+    base = lambda m: m.split("@")[0]
+    chain = [os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else _strong()
+
+    def open_(i):
+        return len(ans[i]) < 2 and not any(_clean_speech(a) for a in ans[i])
+
+    while time.time() - _T0 < AI_BUDGET:
+        todo = [x for x in items if open_(str(x[0]))]
+        left = [m for m in chain if m not in _AUDIO_DEAD and any(base(m) not in tried[str(x[0])] for x in todo)]
+        if not left:
+            break
+        ready = [m for m in left if _COOL.get(m, 0) <= time.time()]
+        if not ready:
+            pause = max(1.0, min(_COOL[m] for m in left) - time.time())
+            if _WAITED[0] + pause > WAIT_BUDGET:
+                break
+            time.sleep(pause); _WAITED[0] += pause
+            continue
+        model, group, sec, size = ready[0], [], 0, 0
+        for x in todo:
+            if base(model) in tried[str(x[0])]:
+                continue
+            if group and (len(group) >= BATCH_N or sec + x[3] > BATCH_SEC or size + len(x[1]) > BATCH_BYTES):
+                continue
+            group.append(x); sec += x[3]; size += len(x[1])
+        try:
+            res = ask_batch(model, [x[:3] for x in group], prompt)
+            _STRIKES[model] = 0
+            for x in group:
+                i = str(x[0]); tried[i].add(base(model))
+                if i in res:
+                    ans[i].append({**res[i], "_model": model})
+        except merch.DailyQuotaExceeded as e:
+            _AUDIO_DEAD.add(model)
+            print("::warning::audio model off: " + str(e)[:220])
+        except Exception as e:
+            _STRIKES[model] = _STRIKES.get(model, 0) + 1
+            _COOL[model] = time.time() + COOLDOWN
+            print(f"audio {model}: {type(e).__name__} {str(e)[:80]}")
+            if _STRIKES[model] >= MAX_STRIKES:
+                _AUDIO_DEAD.add(model)
+                print("::warning::audio model " + model + f" 2 failures in a row, last {type(e).__name__} "
+                      + str(getattr(getattr(e, 'response', None), 'status_code', '')))
+    return ans
+
+
 def _clean_speech(a: dict) -> bool:
     from collections import Counter
     t = re.sub(r'\[[^\]]*\]', ' ', str(a.get('transcript') or ''))

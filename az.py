@@ -233,59 +233,83 @@ def pick(day: dt.date, visits: pd.DataFrame, checked: set, last_seen: dict, seed
     return rows
 
 
+def _download(s, url, limit=180):
+    """Whole file within `limit` seconds: a dripping connection must not hang the run (24.12.2026: a run stood still for 2 hours)."""
+    t0, buf = time.time(), []
+    with s.get(url, timeout=60, stream=True) as r:
+        r.raise_for_status()
+        for c in r.iter_content(65536):
+            buf.append(c)
+            if time.time() - t0 > limit:
+                raise requests.exceptions.Timeout("audio download too slow: salesask")
+    return b''.join(buf)
+
+
 def listen(s, rows):
-    cur_box = [None]
+    """Download + measure every recording, then the AI listens to them several per request."""
+    cur_box, items = [None], []
     for r in rows:
         for attempt in range(3):              # 14.12.2026: new Sales site sometimes drops connections - retry
-            _listen_one(s, r, cur_box)
+            it = _fetch_one(s, r, cur_box)
             if not r.get('_net'):
                 break
             time.sleep(10 * (attempt + 1))
+        if it:
+            items.append(it)
+    if items:
+        try:
+            ans = audio.ai_many(items, PROMPT)
+        except Exception as e:
+            print("::warning::az listen AI " + str(e)[:120]); ans = {}
+        for r in rows:
+            if not r['comment']:
+                r['comment'] = judge(ans.get(str(r['id']), []))
     return rows
 
 
-def _listen_one(s, r, cur_box):
+def _fetch_one(s, r, cur_box):
+    """Sets r['dur'] (and r['comment'] when no AI is needed); returns (id, bytes, mime, seconds) for the AI or None."""
     from sales import switch_project
     cur = cur_box[0]
     r['dur'], r['comment'], r['_net'] = None, '', False
-    if True:
-        try:
-            first = r.get('src') or cur or 1
-            url = None
-            for p in [first] + [x for x in (1, 4) if x != first]:     # the visit page needs the project it was entered in
-                if p != cur:
-                    switch_project(s, p); cur = p
-                url = audio.audio_url(s, r['id'])
-                if url:
-                    break
-            if not url:
-                r['comment'] = 'Запись йўқ'; return
-            ext = url.split('?')[0].rsplit('.', 1)[-1].lower()
-            data = s.get(url, timeout=120).content
-            with tempfile.NamedTemporaryFile(suffix='.' + ext) as f:
-                f.write(data); f.flush()
-                m = audio.measure(f.name)
-            r['dur'] = m['dur']
-            if m['dur'] < 5 or m['silence_pct'] >= 97 or (m['mean_db'] is not None and m['mean_db'] < -55):
-                r['comment'] = 'Маълумот йўқ (ёзувда овоз йўқ)'; return
-            r['comment'] = judge(audio.ai_two(data, audio.MIME.get(ext, 'audio/aac'), PROMPT))
-        except requests.exceptions.RequestException as e:
-            if 'salesask' in str(e) or 'asklepiygroup' in str(e):
-                print("::warning::az listen Sales: " + type(e).__name__)
-                r['_net'] = True
-                r['comment'] = 'Текширилмади (Sales жавоб бермади)'
-            else:
-                print("::warning::az listen " + str(e)[:120])
-                r['comment'] = r['comment'] or 'Текширилмади (ИИ лимити)'
-        except Exception as e:
-            print("::warning::az listen " + str(e)[:120])
-            r['comment'] = r['comment'] or 'Текширилмади (ИИ лимити)'
-        finally:
-            cur_box[0] = cur
+    try:
+        first = r.get('src') or cur or 1
+        url = None
+        for p in [first] + [x for x in (1, 4) if x != first]:     # the visit page needs the project it was entered in
+            if p != cur:
+                switch_project(s, p); cur = p
+            url = audio.audio_url(s, r['id'])
+            if url:
+                break
+        if not url:
+            r['comment'] = 'Запись йўқ'; return None
+        ext = url.split('?')[0].rsplit('.', 1)[-1].lower()
+        data = _download(s, url)
+        with tempfile.NamedTemporaryFile(suffix='.' + ext) as f:
+            f.write(data); f.flush()
+            m = audio.measure(f.name)
+        r['dur'] = m['dur']
+        if m['dur'] < 5 or m['silence_pct'] >= 97 or (m['mean_db'] is not None and m['mean_db'] < -55):
+            r['comment'] = 'Маълумот йўқ (ёзувда овоз йўқ)'; return None
+        return (r['id'], data, audio.MIME.get(ext, 'audio/aac'), m['dur'])
+    except requests.exceptions.RequestException as e:
+        print("::warning::az listen Sales: " + type(e).__name__)
+        r['_net'] = True
+        r['comment'] = 'Текширилмади (Sales жавоб бермади)'
+    except Exception as e:
+        print("::warning::az listen " + str(e)[:120])
+        r['comment'] = 'Текширилмади (ИИ лимити)'
+    finally:
+        cur_box[0] = cur
+    return None
 
 
-def refill(ws, proj=1) -> int:
-    """Rows left as 'Текширилмади (ИИ лимити)' are listened to again."""
+REFILL_CHUNK = 10
+
+
+def refill(ws, proj=1, save=None) -> int:
+    """Rows left as 'Текширилмади' are listened to again, newest day first, in portions: every portion is saved at once,
+    and nothing is downloaded when no free AI request is left."""
     from sales import login, switch_project
     todo = []
     for row in ws.iter_rows(min_row=1):
@@ -296,14 +320,22 @@ def refill(ws, proj=1) -> int:
                 todo.append((row, {'id': int(m.group(1)), 'src': proj}))
     if not todo:
         return 0
-    s = login(); switch_project(s, proj)
-    listen(s, [r for _, r in todo])
+    s = None
     n = 0
-    for row, r in todo:
-        if r['comment'] and not r['comment'].startswith('Текширилмади'):
-            row[6].value = r['comment']; n += 1
-            if r.get('dur'):
-                sec = int(round(r['dur'])); row[5].value = dt.time(min(sec // 60, 23), sec % 60)
+    for i in range(0, len(todo), REFILL_CHUNK):
+        if not audio.ai_left():
+            break
+        if s is None:
+            s = login(); switch_project(s, proj)
+        part = todo[i:i + REFILL_CHUNK]
+        listen(s, [r for _, r in part])
+        for row, r in part:
+            if r['comment'] and not r['comment'].startswith('Текширилмади'):
+                row[6].value = r['comment']; n += 1
+                if r.get('dur'):
+                    sec = int(round(r['dur'])); row[5].value = dt.time(min(sec // 60, 23), sec % 60)
+        if save:
+            save()
     print(f"::notice::az refill {n}/{len(todo)}")
     return n
 
@@ -468,7 +500,7 @@ def run(days, send=True, grp='tp'):
             need = target_for(d) - have_counts[dd]
             if need > 0:
                 plan.append((d, need, False))
-    refilled = refill(ws, proj_) if not plan else 0      # a new day goes first, old unchecked rows after it (below)
+    refilled = refill(ws, proj_, save=lambda: save_file(wb, grp)) if not plan else 0      # a new day goes first, old unchecked rows after it (below)
     if not plan and not refilled and not want_extra:
         print(f"::notice::az {grp}: nothing new"); return
     regions = {}
@@ -505,7 +537,7 @@ def run(days, send=True, grp='tp'):
         kind = 'янги' if is_new else 'қўшимча (туш. кейин)'
         print(f"::notice::az {grp} {d} [{kind}]: {len({r['who'] for r in rows})} {LABEL[grp]}, {len(rows)} rows")
     if plan:
-        refilled = refill(ws, proj_)
+        refilled = refill(ws, proj_, save=lambda: save_file(wb, grp))
     # Qo'shimcha МП (Bobur 04.12): bugungi maqsad bajarilgach, Gemini limiti yetsa va vaqt chegarasidan oshmasa
     extra_rows = []
     unchecked = any(isinstance(r[6].value, str) and r[6].value.startswith('Текширилмади') for r in ws.iter_rows(min_row=1))
