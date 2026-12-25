@@ -1,0 +1,28 @@
+name: Тест натижалари -> Claude (shifrlangan, faqat o'qiydi)
+on:
+  workflow_dispatch:
+    inputs:
+      from: {description: "YYYY-MM-DD", required: true}
+      to: {description: "YYYY-MM-DD", required: true}
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q -r requirements-bot.txt
+      - run: python tests_drop.py "$D1" "$D2"
+        env:
+          D1: ${{ inputs.from }}
+          D2: ${{ inputs.to }}
+          SALES_LOGIN: ${{ secrets.SALES_LOGIN }}
+          SALES_PASSWORD: ${{ secrets.SALES_PASSWORD }}
+          ROSTER_KEY: ${{ secrets.ROSTER_KEY }}
+      - run: |
+          git config user.name "merch-bot"; git config user.email "bot@users.noreply.github.com"
+          git add drop/tests.enc drop/tests_key.enc && git commit -qm "tests drop (encrypted)"
+          for i in 1 2 3; do git pull --rebase -X ours -q && git push -q && exit 0; sleep 7; done; exit 1
