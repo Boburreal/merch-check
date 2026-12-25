@@ -30,7 +30,7 @@ for p in (1, 4):
         for r in rows:
             x = {"p": p, "id": r.get("id"), "name": T(r.get("name")), "active": T(r.get("active")),
                  "category": T(r.get("category_id")), "roles": T(r.get("roles"))}
-            x.update({k: T(v) for k, v in r.items() if "region" in k or "parent" in k or "manager" in k})
+            x.update({k: T(v) for k, v in r.items() if k in ("position", "districts", "last_login")})
             out["users"].append(x)
         print(f"::notice::users p{p}: {len(rows)}; fields {sorted(rows[0]) if rows else []}")
     except Exception as e:
