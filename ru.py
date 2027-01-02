@@ -130,7 +130,7 @@ RULES = [
     (r'^Бир нуқтада 5\+ аптека$', '5+ аптек в одной точке'), (r'^Аптекага 3\+ ходим$', '3+ сотрудника в аптеке'),
     (r'^Бир аптекага 7\+ визит$', '7+ визитов в одну аптеку'), (r'^Мерч фото яқин план$', 'Мерч-фото крупным планом'),
     (r'^Шубҳали визит \(жами\)$', 'Подозрительных визитов (всего)'), (r'^Шубҳали %$', 'Подозрительных %'),
-    (r'^Шубҳали визит$', 'Подозрительных визитов'), (r'^Шубҳали$', 'Подозрительных'),
+    (r'^Шубҳали визит$', 'Подозрительных визитов'), (r'^Шубҳалими$', 'Подозрительный'), (r'^Шубҳали$', 'Подозрительных'),
     (r'^Мерч текширилди$', 'Мерч проверено'), (r'^Мерч бор$', 'Мерч есть'), (r'^Мерч шубҳали \(яқин план\)$', 'Мерч подозр. (крупный план)'),
     (r'^Мерч %$', 'Мерч %'), (r'^ЖАМИ$', 'ИТОГО'), (r'^Жами$', 'Итого'),
     (r'^Ёпилган вақт$', 'Время закрытия'), (r'^Иш ҳудуди$', 'Регион работы'), (r'^Мерч хулоса$', 'Мерч вывод'),
@@ -168,6 +168,17 @@ def translate_workbook(path: str):
                     v = tr(c.value)
                     if v != c.value:
                         c.value = v
-        if ws.title in SHEETS:
-            ws.title = SHEETS[ws.title][:31]
+    renames = {ws.title: SHEETS[ws.title][:31] for ws in wb.worksheets if ws.title in SHEETS}
+    for ws in wb.worksheets:
+        if ws.title in renames:
+            ws.title = renames[ws.title]
+    if renames:                    # openpyxl does not update formulas on rename: point them to the new sheet names
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                for c in row:
+                    if isinstance(c.value, str) and c.value.startswith('='):
+                        v = c.value
+                        for old, new in renames.items():
+                            v = v.replace(f"'{old}'!", f"'{new}'!")
+                        c.value = v
     wb.save(path)
